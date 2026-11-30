@@ -6,7 +6,7 @@
 | **Applies to** | `inventory-service` 0.0.1-SNAPSHOT, `order-service` 0.0.1-SNAPSHOT, branch `main` |
 | **Status** | Current |
 | **Last reviewed** | 2026-12-01 |
-| **Related** | [Architecture overview](ARCHITECTURE.md) · [README](../README.md) |
+| **Related** | [Architecture overview](ARCHITECTURE.md) · [Incident runbook](RUNBOOK.md) · [README](../README.md) |
 
 ### Revision history
 

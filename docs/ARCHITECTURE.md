@@ -6,7 +6,7 @@
 | **Applies to** | `inventory-service` 0.0.1-SNAPSHOT, `order-service` 0.0.1-SNAPSHOT, branch `main` |
 | **Status** | Current |
 | **Last reviewed** | 2026-12-01 |
-| **Related** | [API contracts and service dependencies](API_CONTRACTS.md) · [README](../README.md) · [Log scenarios](../LOG_SCENARIOS.md) |
+| **Related** | [API contracts and service dependencies](API_CONTRACTS.md) · [Incident runbook](RUNBOOK.md) · [README](../README.md) · [Log scenarios](../LOG_SCENARIOS.md) |
 
 ### Revision history
 
@@ -393,5 +393,6 @@ The system is meant for internal and test environments in this form.
 
 - [API_CONTRACTS.md](API_CONTRACTS.md): every endpoint's contract, its consumers, the service
   dependency map, data lineage, and the failure impact of each dependency.
+- [RUNBOOK.md](RUNBOOK.md): the incidents seen in production-like runs, and how to recover from each.
 - [README.md](../README.md): how to run the system.
 - [LOG_SCENARIOS.md](../LOG_SCENARIOS.md): the log lines each feature writes.
