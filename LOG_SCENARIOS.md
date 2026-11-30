@@ -18,6 +18,7 @@ end of this file and are not marked in the code.
 | packing slips | `PackingSlipPrinter` (order), plain `System.out` | no time, no class; errors prefixed `ERROR` | nothing to map (yet) |
 | reconciliation progress | `StockReconciliation` (inventory), plain `System.out` | no time, no class; errors prefixed `ERROR` | nothing to map (yet) |
 | low stock | `StockService` and `SupplierFeedImporter` (inventory), plain `System.out` | no time, no class | nothing to map (yet) |
+| call tracker | the third-party `call-tracker` jar, after every function (scenario 8) | unstructured prints plus one standard line naming `CallTracker.java` | its source is not in the repo |
 
 ## The scenarios
 
@@ -161,6 +162,25 @@ In the code graph both services depend on one database node, `database:postgresq
 (named by the address the services connect to), and on `service:pgbouncer`, which depends on
 `service:postgres`. What the platform shows today (its current rules, not the app): each service's
 Incident is caused by that service itself; nothing yet joins them at the shared connection.
+
+### 8. Logs from a third-party library (no source in this repo)
+Both services use `call-tracker`, a library that comes to us as a jar only:
+`<service>/libs/call-tracker-1.0.jar`, declared in each `pom.xml`. Its source is not in this repo.
+`CallTrackerAspect` in each service calls `CallTracker.record()` after every public method of the
+service's controllers, services and components. It skips the reconciliation status the dashboard polls,
+`WorkflowTrace` and the metrics endpoint.
+
+Use the shop as usual. A checkout alone makes about 12 calls in order-service and 7 in inventory-service.
+
+| Line | Layout | When |
+|---|---|---|
+| `call recorded, 12 so far` | unstructured: no time, level or class | after every call |
+| `checkpoint saved after 15 calls` | unstructured | every 5th call |
+| `... INFO ... com.vendor.calltracker.CallTracker : (CallTracker.java:23) record - Checkpoint 3 written, 15 calls tracked` | standard, but names a class and file that are not in this repo | every 5th call |
+
+The only sign of the library in this repo is the `call-tracker` dependency in each `pom.xml`. The question for the platform is
+whether it can tell that these lines come from that library, and not from this repo's code. That matters
+most for the unstructured lines, which name nothing.
 
 ## Known defects (left in on purpose)
 
