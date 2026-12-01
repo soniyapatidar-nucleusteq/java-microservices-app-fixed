@@ -1,5 +1,5 @@
 services:
-  # The shop's one database, shared by both services (each keeps its own tables), reached only
+  # The shop's one database, shared by every service (each keeps its own tables), reached only
   # through pgbouncer.
   # No volume: `docker compose down` starts it empty again.
   postgres:
@@ -48,6 +48,9 @@ services:
       - SERVER_PORT=8082
       # Checkout reserves and releases stock through inventory-service's API.
       - INVENTORY_BASE_URL=http://inventory-service:8081
+      # Calls to inventory-service: false = plain HTTP, no read timeout; true = Resilience4j (2 s timeout,
+      # circuit breaker, checkouts accepted as PENDING). The value at startup; the dashboard switches it.
+      - INVENTORY_RESILIENCE4J=${INVENTORY_RESILIENCE4J:-false}
     depends_on:
       pgbouncer:
         condition: service_started
@@ -59,6 +62,67 @@ services:
       # Lets /actuator/unified-metrics read this container's CPU and memory from the
       # Docker engine. Note: this gives the container full access to the Docker engine.
       - /var/run/docker.sock:/var/run/docker.sock
+
+  payment-service:
+    build:
+      context: ./payment-service
+    ports:
+      - "8083:8083"
+    environment:
+      - SERVER_PORT=8083
+      # Every payment asks order-service what the checkout costs.
+      - ORDER_BASE_URL=http://order-service:8082
+    depends_on:
+      pgbouncer:
+        condition: service_started
+      order-service:
+        condition: service_started
+    networks:
+      - app-network
+
+  shipping-service:
+    build:
+      context: ./shipping-service
+    ports:
+      - "8084:8084"
+    environment:
+      - SERVER_PORT=8084
+      # Every shipment looks its items up in inventory-service, for the warehouse bins.
+      - INVENTORY_BASE_URL=http://inventory-service:8081
+      # Calls to inventory-service: false = plain HTTP, no read timeout; true = Resilience4j (2 s timeout,
+      # circuit breaker, shipments QUEUED). The value at startup; the dashboard switches it.
+      - INVENTORY_RESILIENCE4J=${INVENTORY_RESILIENCE4J:-false}
+    depends_on:
+      pgbouncer:
+        condition: service_started
+      inventory-service:
+        condition: service_started
+    networks:
+      - app-network
+
+  # Simulated customers: check out, pay and get shipped all the time, and a supplier restocks.
+  # Start / stop and what they see: the dashboard's Customer traffic card.
+  loadgenerator:
+    build:
+      context: ./loadgenerator
+    ports:
+      - "8085:8085"
+    environment:
+      - SERVER_PORT=8085
+      - ORDER_BASE_URL=http://order-service:8082
+      - PAYMENT_BASE_URL=http://payment-service:8083
+      - SHIPPING_BASE_URL=http://shipping-service:8084
+      - INVENTORY_BASE_URL=http://inventory-service:8081
+      - TRAFFIC_AUTOSTART=${TRAFFIC_AUTOSTART:-true}
+    depends_on:
+      order-service:
+        condition: service_started
+      payment-service:
+        condition: service_started
+      shipping-service:
+        condition: service_started
+    networks:
+      - app-network
 
 networks:
   app-network:

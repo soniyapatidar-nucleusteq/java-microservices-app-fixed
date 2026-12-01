@@ -19,52 +19,103 @@
                     <input id="itemPrice" type="number" step="0.01" placeholder="Price" class="border p-2 rounded w-24">
                     <button onclick="addItem()" class="bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600">Add</button>
                 </div>
+                <button onclick="checkStock()" class="bg-blue-100 text-blue-700 px-4 py-2 rounded hover:bg-blue-200 mb-2">Check stock</button>
                 <ul id="inventoryList" class="divide-y divide-gray-200"></ul>
             </div>
 
             <div class="bg-white p-6 rounded-lg shadow">
-                <h2 class="text-xl font-semibold mb-4 text-green-600">Order Service (Port 8082)</h2>
-                <div class="flex gap-2 mb-4">
+                <h2 class="text-xl font-semibold mb-2 text-green-600">Order Service (Port 8082)</h2>
+                <label class="flex items-center gap-2 text-sm text-gray-700 mb-4">
+                    <input id="orderR4j" type="checkbox" onchange="setResilience('order', this.checked)">
+                    Resilience4j on calls to inventory-service
+                    <span id="orderBreaker" class="text-xs px-2 py-0.5 rounded bg-gray-100 text-gray-600"></span>
+                </label>
+
+                <h3 class="font-semibold text-indigo-700 mb-1">Checkout</h3>
+                <p class="text-sm text-gray-500 mb-3">Build a basket from the inventory. Checkout reserves the stock, prices the
+                    basket (5% off a line of 5+ units, 10% off 10+; coupons WELCOME10, LOYAL15, FREESHIP; 8% tax) and records one order per line.</p>
+                <div class="grid grid-cols-2 gap-2 mb-3">
+                    <input id="customer" placeholder="Customer" class="border p-2 rounded">
+                    <input id="coupon" placeholder="Coupon code (optional)" class="border p-2 rounded">
+                </div>
+                <div class="flex gap-2 mb-3">
+                    <select id="basketItem" class="border p-2 rounded w-full"></select>
+                    <input id="basketQty" type="number" min="1" value="1" class="border p-2 rounded w-20">
+                    <button onclick="addToBasket()" class="bg-indigo-100 text-indigo-700 px-4 py-2 rounded hover:bg-indigo-200 whitespace-nowrap">Add to basket</button>
+                </div>
+                <ul id="basket" class="divide-y divide-gray-200 mb-3"></ul>
+                <button onclick="placeCheckout()" class="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700">Place order</button>
+
+                <h3 class="font-semibold text-gray-700 mt-6 mb-2">Your checkouts</h3>
+                <div class="overflow-x-auto max-h-72 overflow-y-auto">
+                    <table class="w-full text-sm">
+                        <thead class="text-left text-gray-500">
+                            <tr><th class="py-1">#</th><th>Customer</th><th>Status</th><th class="text-right">Total</th><th></th></tr>
+                        </thead>
+                        <tbody id="checkoutList" class="divide-y divide-gray-200"></tbody>
+                    </table>
+                </div>
+
+                <h3 class="font-semibold text-gray-700 mt-6 mb-2">Order lines</h3>
+                <div class="flex gap-2 mb-2">
                     <input id="orderProduct" placeholder="Product Name" class="border p-2 rounded w-full">
                     <input id="orderPrice" type="number" step="0.01" placeholder="Price" class="border p-2 rounded w-24">
                     <button onclick="addOrder()" class="bg-green-500 text-white px-4 py-2 rounded hover:bg-green-600">Order</button>
                 </div>
-                <ul id="orderList" class="divide-y divide-gray-200 max-h-96 overflow-y-auto"></ul>
+                <ul id="orderList" class="divide-y divide-gray-200 max-h-48 overflow-y-auto"></ul>
+
+                <h3 class="font-semibold text-gray-700 mt-6 mb-2">Customer summary</h3>
+                <div class="flex gap-2 mb-2">
+                    <input id="summaryCustomer" placeholder="Customer" class="border p-2 rounded w-full">
+                    <button onclick="showSummary()" class="bg-indigo-100 text-indigo-700 px-4 py-2 rounded hover:bg-indigo-200 whitespace-nowrap">Show summary</button>
+                </div>
+                <p id="summaryResult" class="text-sm text-gray-700"></p>
+            </div>
+
+            <div class="bg-white p-6 rounded-lg shadow">
+                <h2 class="text-xl font-semibold mb-4 text-rose-600">Payment Service (Port 8083)</h2>
+                <div class="flex gap-2 mb-4">
+                    <select id="payCheckout" class="border p-2 rounded w-full"></select>
+                    <button onclick="takePayment()" class="bg-rose-500 text-white px-4 py-2 rounded hover:bg-rose-600 whitespace-nowrap">Take payment</button>
+                </div>
+                <ul id="paymentList" class="divide-y divide-gray-200 max-h-72 overflow-y-auto"></ul>
+            </div>
+
+            <div class="bg-white p-6 rounded-lg shadow">
+                <h2 class="text-xl font-semibold mb-2 text-purple-600">Shipping Service (Port 8084)</h2>
+                <label class="flex items-center gap-2 text-sm text-gray-700 mb-4">
+                    <input id="shipR4j" type="checkbox" onchange="setResilience('ship', this.checked)">
+                    Resilience4j on calls to inventory-service
+                    <span id="shipBreaker" class="text-xs px-2 py-0.5 rounded bg-gray-100 text-gray-600"></span>
+                </label>
+                <div class="flex gap-2 mb-2">
+                    <select id="shipCheckout" class="border p-2 rounded w-full"></select>
+                </div>
+                <div class="flex gap-2 mb-4">
+                    <input id="shipAddress" placeholder="Delivery address" class="border p-2 rounded w-full">
+                    <button onclick="bookShipment()" class="bg-purple-500 text-white px-4 py-2 rounded hover:bg-purple-600 whitespace-nowrap">Book shipment</button>
+                </div>
+                <ul id="shipmentList" class="divide-y divide-gray-200 max-h-72 overflow-y-auto"></ul>
             </div>
         </div>
 
         <div class="bg-white p-6 rounded-lg shadow">
-            <h2 class="text-xl font-semibold mb-1 text-indigo-700">Checkout</h2>
-            <p class="text-sm text-gray-500 mb-4">Build a basket from the inventory. Checkout reserves the stock, prices the
-                basket (5% off a line of 5+ units, 10% off 10+; coupons WELCOME10, LOYAL15, FREESHIP; 8% tax) and records one order per line.</p>
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-2 mb-3">
-                <input id="customer" placeholder="Customer" class="border p-2 rounded">
-                <input id="coupon" placeholder="Coupon code (optional)" class="border p-2 rounded">
+            <div class="flex justify-between items-center mb-1">
+                <h2 class="text-xl font-semibold text-slate-700">Customer traffic (Port 8085)</h2>
+                <button id="trafficButton" onclick="toggleTraffic()" class="bg-slate-100 text-slate-700 px-4 py-2 rounded hover:bg-slate-200">...</button>
             </div>
-            <div class="flex gap-2 mb-3">
-                <select id="basketItem" class="border p-2 rounded w-full"></select>
-                <input id="basketQty" type="number" min="1" value="1" class="border p-2 rounded w-24">
-                <button onclick="addToBasket()" class="bg-indigo-100 text-indigo-700 px-4 py-2 rounded hover:bg-indigo-200 whitespace-nowrap">Add to basket</button>
-            </div>
-            <ul id="basket" class="divide-y divide-gray-200 mb-3"></ul>
-            <button onclick="placeCheckout()" class="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700">Place order</button>
-
-            <h3 class="font-semibold text-gray-700 mt-6 mb-2">Recent checkouts</h3>
+            <p class="text-sm text-gray-500 mb-4">Simulated business customers check out, pay 10-30 s later and get their order
+                shipped; a supplier restocks low items every 10 s. Every call gives up after 5 s. Last 60 seconds:</p>
             <div class="overflow-x-auto">
                 <table class="w-full text-sm">
                     <thead class="text-left text-gray-500">
-                        <tr><th class="py-1">#</th><th>Customer</th><th>Status</th><th>Units</th><th>Coupon</th><th class="text-right">Total</th><th></th></tr>
+                        <tr><th class="py-1">Call</th><th class="text-right">Requests</th><th class="text-right">OK</th>
+                            <th class="text-right">Fallback (202)</th><th class="text-right">Refused (4xx)</th>
+                            <th class="text-right">Failed</th><th class="text-right">Avg</th><th class="pl-4">Last failure</th></tr>
                     </thead>
-                    <tbody id="checkoutList" class="divide-y divide-gray-200"></tbody>
+                    <tbody id="trafficRows" class="divide-y divide-gray-200"></tbody>
                 </table>
             </div>
-
-            <h3 class="font-semibold text-gray-700 mt-6 mb-2">Customer summary</h3>
-            <div class="flex gap-2 mb-2">
-                <input id="summaryCustomer" placeholder="Customer" class="border p-2 rounded w-full md:w-1/3">
-                <button onclick="showSummary()" class="bg-indigo-100 text-indigo-700 px-4 py-2 rounded hover:bg-indigo-200">Show summary</button>
-            </div>
-            <p id="summaryResult" class="text-sm text-gray-700"></p>
         </div>
 
         <div class="bg-white p-6 rounded-lg shadow">
@@ -92,16 +143,33 @@
 
     <script>
         // Inventory API is served by the same service as this page -> same origin.
-        // Order API lives on port 8082 of whatever host the page was loaded from,
-        // so this works on localhost, a LAN IP, a VM, or a remote server.
+        // Order, payment and shipping APIs live on ports 8082, 8083 and 8084 of whatever host the
+        // page was loaded from, so this works on localhost, a LAN IP, a VM, or a remote server.
         const INV_API = '/api/items';
         const ORD_BASE = `${window.location.protocol}//${window.location.hostname}:8082`;
         const ORD_API = `${ORD_BASE}/api/orders`;
         const CHECKOUT_API = `${ORD_BASE}/api/checkout`;
         const FEED_API = '/api/supplier-feed';
+        const PAY_API = `${window.location.protocol}//${window.location.hostname}:8083/api/payments`;
+        const SHIP_API = `${window.location.protocol}//${window.location.hostname}:8084/api/shipments`;
+        const TRAFFIC_API = `${window.location.protocol}//${window.location.hostname}:8085/api/traffic`;
+        const RESILIENCE_API = { order: `${CHECKOUT_API}/settings`, ship: `${SHIP_API}/settings` };
+        const JSON_HEADERS = {'Content-Type': 'application/json'};
+        const ACTION_TIMEOUT = 10000;   // a button gives up after 10 s
+        const POLL_TIMEOUT = 4000;      // a background refresh after 4 s
 
         let items = [];
+        let orders = [];
         const basket = [];
+
+        // The orders placed from this page: the story of steps 2-4, newest first. The simulated customers'
+        // orders are not listed here (they show in the Customer traffic card).
+        const myCheckoutIds = [];
+        let checkouts = [];              // their latest state, from order-service
+        const payments = new Map();      // checkout id -> its payment
+        const shipments = new Map();     // checkout id -> its shipment
+        let lastCheckoutId = null;       // the order placed last: steps 3 and 4 offer it first
+        const preselected = { payCheckout: null, shipCheckout: null };
 
         function showStatus(msg, isError = true) {
             const el = document.getElementById('status');
@@ -117,18 +185,32 @@
 
         function money(v) { return '$' + Number(v || 0).toFixed(2); }
 
+        // Which service a URL belongs to, by its port.
+        function serviceOf(url) {
+            const port = new URL(url, window.location.href).port;
+            return { '8081': 'inventory-service', '8082': 'order-service', '8083': 'payment-service',
+                     '8084': 'shipping-service', '8085': 'loadgenerator' }[port] || 'the service';
+        }
+
         async function api(url, options = {}) {
-            let res;
+            const { timeoutMs, ...fetchOptions } = options;
+            if (timeoutMs) fetchOptions.signal = AbortSignal.timeout(timeoutMs);
+            let res, text;
             try {
-                res = await fetch(url, options);
+                res = await fetch(url, fetchOptions);
+                text = await res.text();
             } catch (e) {
-                throw new Error(`Cannot reach ${url} - is the service running? (${e.message})`);
+                if (e.name === 'TimeoutError') {
+                    throw new Error(`${fetchOptions.method || 'GET'} ${url}: no answer within ${timeoutMs / 1000} s`);
+                }
+                throw new Error(`No answer from ${serviceOf(url)} (${url}): it is down or restarting`);
             }
-            const text = await res.text();
             if (!res.ok) {
-                let detail = '';
-                try { detail = JSON.parse(text).message || ''; } catch (_) {}
-                throw new Error(`${options.method || 'GET'} ${url} failed: HTTP ${res.status}${detail ? ' - ' + detail : ''}`);
+                let body = {};
+                try { body = JSON.parse(text) || {}; } catch (_) {}
+                const err = new Error(`${fetchOptions.method || 'GET'} ${url} failed: HTTP ${res.status}${body.message ? ' - ' + body.message : ''}`);
+                err.body = body;
+                throw err;
             }
             return text ? JSON.parse(text) : null;
         }
@@ -146,12 +228,20 @@
                 select.innerHTML = items.map(i =>
                     `<option value="${Number(i.id)}">${esc(i.name)} - ${money(i.unitPrice)} (${esc(i.quantity)} in stock)</option>`).join('');
                 if (chosen) select.value = chosen;
-            } catch (e) { console.error(e); showStatus(e.message); }
+                return true;
+            } catch (e) { console.error(e); showStatus(e.message); return false; }
+        }
+
+        // Step 1: check the stock in inventory-service.
+        async function checkStock() {
+            if (await loadInventory()) {
+                showStatus(`inventory-service: ${items.length} items in stock, ${items.reduce((n, i) => n + i.quantity, 0)} units`, false);
+            }
         }
 
         async function loadOrders() {
             try {
-                const orders = await api(ORD_API);
+                orders = await api(ORD_API);
                 document.getElementById('orderList').innerHTML = orders.slice().reverse().map(o => `
                     <li class="py-2 flex justify-between items-center">
                         <span>Order #${Number(o.id)}: <strong>${esc(o.productName)}</strong>
@@ -162,22 +252,30 @@
             } catch (e) { console.error(e); showStatus(e.message); }
         }
 
-        async function loadCheckouts() {
-            try {
-                const rows = await api(CHECKOUT_API);
-                const colour = { CONFIRMED: 'text-green-700', FAILED: 'text-red-600', PENDING: 'text-gray-500' };
-                document.getElementById('checkoutList').innerHTML = rows.map(c => `
-                    <tr>
-                        <td class="py-1">${Number(c.id)}</td>
-                        <td>${esc(c.customer)}</td>
-                        <td class="${colour[c.status] || ''}">${esc(c.status)}${c.failureReason ? ' - ' + esc(c.failureReason) : ''}</td>
-                        <td>${Number(c.units)}</td>
-                        <td>${c.couponCode ? esc(c.couponCode) : ''}</td>
-                        <td class="text-right">${c.status === 'CONFIRMED' ? money(c.total) : ''}</td>
-                        <td class="text-right">${c.status === 'CONFIRMED'
-                            ? `<button onclick="reprintSlip(${Number(c.id)})" class="text-indigo-600 hover:underline">Reprint slip</button>` : ''}</td>
-                    </tr>`).join('');
-            } catch (e) { console.error(e); showStatus(e.message); }
+        // Your orders: the latest state of each order placed from this page, from order-service.
+        async function loadCheckouts(quiet = false) {
+            const ids = myCheckoutIds.slice(0, 10);
+            const fresh = await Promise.all(ids.map(id =>
+                api(`${CHECKOUT_API}/${id}`, { timeoutMs: quiet ? POLL_TIMEOUT : ACTION_TIMEOUT }).catch(e => {
+                    console.error(e);
+                    return null;   // order-service did not answer: keep what we knew
+                })));
+            checkouts = ids.map((id, i) => fresh[i] || checkouts.find(c => c.id === id)).filter(Boolean);
+            renderCheckouts();
+            renderWaiting();
+        }
+
+        function renderCheckouts() {
+            const colour = { CONFIRMED: 'text-green-700', FAILED: 'text-red-600', PENDING: 'text-gray-500' };
+            document.getElementById('checkoutList').innerHTML = checkouts.map(c => `
+                <tr>
+                    <td class="py-1">${Number(c.id)}</td>
+                    <td>${esc(c.customer)}</td>
+                    <td class="${c.pendingReason ? 'text-amber-700' : colour[c.status] || ''}">${esc(c.status)}${c.failureReason ? ' - ' + esc(c.failureReason) : ''}${c.pendingReason ? ' - ' + esc(c.pendingReason) : ''}</td>
+                    <td class="text-right">${c.total > 0 ? money(c.total) : ''}</td>
+                    <td class="text-right">${c.status === 'CONFIRMED'
+                        ? `<button onclick="reprintSlip(${Number(c.id)})" class="text-indigo-600 hover:underline">Reprint slip</button>` : ''}</td>
+                </tr>`).join('') || '<tr><td colspan="5" class="py-1 text-gray-400">No order placed from this page yet.</td></tr>';
         }
 
         function renderBasket() {
@@ -214,17 +312,188 @@
                 showStatus('Enter a customer and add at least one item to the basket.');
                 return;
             }
+            let outcome;
             try {
                 const c = await api(CHECKOUT_API, {
-                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    method: 'POST', headers: {'Content-Type': 'application/json'}, timeoutMs: ACTION_TIMEOUT,
                     body: JSON.stringify({ customer, couponCode: couponCode || null, lines: basket })
                 });
-                showStatus(`Checkout #${c.id} confirmed: ${money(c.total)} (subtotal ${money(c.subtotal)}, ` +
-                           `discounts ${money(c.volumeDiscount + c.couponDiscount)}, tax ${money(c.tax)})`, false);
+                outcome = c.status === 'PENDING'
+                    ? [`Checkout #${c.id} accepted as PENDING (${c.pendingReason}): ${money(c.total)} from the last known prices`, false]
+                    : [`Checkout #${c.id} confirmed: ${money(c.total)} (subtotal ${money(c.subtotal)}, ` +
+                       `discounts ${money(c.volumeDiscount + c.couponDiscount)}, tax ${money(c.tax)})`, false];
                 basket.length = 0;
                 renderBasket();
-            } catch (e) { console.error(e); showStatus(e.message); }
+                remember(c.id);
+            } catch (e) {
+                console.error(e);
+                outcome = [e.message, true];
+                // order-service still recorded the checkout, as FAILED, and says which one: take it on to steps 3 and 4.
+                if (e.body && e.body.checkout) remember(e.body.checkout);
+            }
             await Promise.all([loadInventory(), loadOrders(), loadCheckouts()]);
+            showStatus(...outcome);  // after the reloads, so a reload error does not hide the checkout's result
+        }
+
+        function remember(checkoutId) {
+            myCheckoutIds.unshift(Number(checkoutId));
+            lastCheckoutId = Number(checkoutId);
+        }
+
+        // ---- Payments and shipments: one per confirmed checkout, for the checkout's basket lines ----
+
+        // A checkout's basket, "5x1,7x2" (item id x units), as basket lines.
+        function linesOf(checkout) {
+            return (checkout.basket || '').split(',').filter(Boolean).map(line => {
+                const [itemId, quantity] = line.split('x').map(Number);
+                return { itemId, quantity };
+            });
+        }
+
+        function fillCheckouts(selectId, waiting, emptyText) {
+            const select = document.getElementById(selectId);
+            let chosen = select.value;
+            if (lastCheckoutId !== null && preselected[selectId] !== lastCheckoutId) {
+                chosen = String(lastCheckoutId);       // a new order was just placed: move on to it
+                preselected[selectId] = lastCheckoutId;
+            }
+            select.innerHTML = waiting.map(c =>
+                `<option value="${Number(c.id)}">Checkout #${Number(c.id)} - ${esc(c.customer)} - ${esc(c.status)}` +
+                `${c.total > 0 ? ' - ' + money(c.total) : ''}</option>`).join('')
+                || `<option value="">${emptyText}</option>`;
+            if (waiting.some(c => String(c.id) === chosen)) select.value = chosen;
+        }
+
+        // Your orders still waiting for a payment / a shipment, newest first, whatever their status.
+        function renderWaiting() {
+            fillCheckouts('payCheckout', checkouts.filter(c => !payments.has(c.id)),
+                myCheckoutIds.length ? 'All your orders are paid' : 'Place an order in step 2 first');
+            fillCheckouts('shipCheckout', checkouts.filter(c => !shipments.has(c.id)),
+                myCheckoutIds.length ? 'All your orders are shipped' : 'Place an order in step 2 first');
+        }
+
+        function renderPayments() {
+            document.getElementById('paymentList').innerHTML = [...payments.values()].reverse().map(p => `
+                <li class="py-2 text-sm">Payment #${Number(p.id)}: <strong>${money(p.amount)}</strong> from ${esc(p.customer)}
+                    <span class="text-gray-400 text-xs">(checkout #${Number(p.checkoutId)}, order ${esc(p.orderStatus)})</span>
+                </li>`).join('') || '<li class="py-2 text-sm text-gray-400">No payment for your orders yet.</li>';
+        }
+
+        // Your shipments; a QUEUED one is looked up again until shipping-service has booked it.
+        async function loadShipments(quiet = false) {
+            const queued = [...shipments.values()].filter(s => s.status === 'QUEUED');
+            await Promise.all(queued.map(s => api(`${SHIP_API}/${s.id}`, { timeoutMs: POLL_TIMEOUT })
+                .then(fresh => shipments.set(fresh.checkoutId, fresh))
+                .catch(e => { console.error(e); if (!quiet) showStatus(e.message); })));
+            document.getElementById('shipmentList').innerHTML = [...shipments.values()].reverse().map(s => `
+                <li class="py-2 text-sm">Shipment #${Number(s.id)} to <strong>${esc(s.address)}</strong> for ${esc(s.customer)}
+                    <span class="text-gray-400 text-xs">(checkout #${Number(s.checkoutId)})</span>
+                    ${s.status === 'QUEUED' ? '<span class="text-xs px-2 rounded bg-amber-100 text-amber-700">QUEUED</span>' : ''}
+                    <div class="text-gray-500 text-xs">${s.pickList ? esc(s.pickList) : 'waiting for inventory-service'}</div>
+                </li>`).join('') || '<li class="py-2 text-sm text-gray-400">No shipment for your orders yet.</li>';
+        }
+
+        // ---- Resilience4j on the calls to inventory-service (order-service and shipping-service) ----
+
+        const BREAKER_COLOUR = { CLOSED: 'bg-green-100 text-green-700', HALF_OPEN: 'bg-amber-100 text-amber-700',
+                                 OPEN: 'bg-red-100 text-red-700' };
+
+        async function loadResilience(which) {
+            const badge = document.getElementById(which + 'Breaker');
+            try {
+                const s = await api(RESILIENCE_API[which], { timeoutMs: POLL_TIMEOUT });
+                document.getElementById(which + 'R4j').checked = s.resilience4j;
+                badge.textContent = s.resilience4j ? 'circuit breaker ' + s.circuitBreaker : 'off: no timeout';
+                badge.className = 'text-xs px-2 py-0.5 rounded ' +
+                    (s.resilience4j ? BREAKER_COLOUR[s.circuitBreaker] : 'bg-gray-100 text-gray-600');
+            } catch (e) {
+                console.error(e);
+                badge.textContent = 'service not answering';
+                badge.className = 'text-xs px-2 py-0.5 rounded bg-red-100 text-red-700';
+            }
+        }
+
+        async function setResilience(which, on) {
+            const service = which === 'order' ? 'order-service' : 'shipping-service';
+            try {
+                await api(RESILIENCE_API[which], { method: 'PUT', headers: JSON_HEADERS, timeoutMs: ACTION_TIMEOUT,
+                    body: JSON.stringify({ resilience4j: on }) });
+                showStatus(`${service}: calls to inventory-service now ${on
+                    ? 'use Resilience4j (2 s timeout, circuit breaker, fallback)' : 'are plain HTTP with no read timeout'}`, false);
+            } catch (e) { console.error(e); showStatus(e.message); }
+            await loadResilience(which);
+        }
+
+        // ---- Simulated customers (loadgenerator) ----
+
+        let trafficRunning = false;
+
+        async function loadTraffic() {
+            const body = document.getElementById('trafficRows');
+            try {
+                const t = await api(TRAFFIC_API, { timeoutMs: POLL_TIMEOUT });
+                trafficRunning = t.running;
+                document.getElementById('trafficButton').textContent = t.running ? 'Stop customers' : 'Start customers';
+                body.innerHTML = t.lastMinute.map(r => `
+                    <tr class="${r.failed > 0 ? 'text-red-700' : r.fallback > 0 ? 'text-amber-700' : ''}">
+                        <td class="py-1">${esc(r.call)}</td>
+                        <td class="text-right">${r.requests}</td><td class="text-right">${r.ok}</td>
+                        <td class="text-right">${r.fallback}</td><td class="text-right">${r.refused}</td>
+                        <td class="text-right font-semibold">${r.failed}</td><td class="text-right">${r.avgMillis} ms</td>
+                        <td class="pl-4 text-xs">${r.lastFailure ? esc(r.lastFailure) : ''}</td>
+                    </tr>`).join('');
+            } catch (e) {
+                console.error(e);
+                body.innerHTML = '<tr><td colspan="8" class="py-1 text-gray-400">The load generator is not answering.</td></tr>';
+            }
+        }
+
+        async function toggleTraffic() {
+            try { await api(`${TRAFFIC_API}/${trafficRunning ? 'stop' : 'start'}`, { method: 'POST', timeoutMs: ACTION_TIMEOUT }); }
+            catch (e) { console.error(e); showStatus(e.message); }
+            await loadTraffic();
+        }
+
+        // Step 3: payment-service asks order-service what the order costs, then charges it.
+        async function takePayment() {
+            const id = Number(document.getElementById('payCheckout').value);
+            if (!checkouts.some(x => x.id === id)) {
+                showStatus('Place an order in step 2, then take its payment here.');
+                return;
+            }
+            let outcome;
+            try {
+                const p = await api(PAY_API, { method: 'POST', headers: JSON_HEADERS, timeoutMs: ACTION_TIMEOUT,
+                    body: JSON.stringify({ checkoutId: id }) });
+                payments.set(id, p);
+                outcome = [`Payment #${p.id} captured for checkout #${id}: ${money(p.amount)} from ${p.customer} (order ${p.orderStatus})`, false];
+            } catch (e) { console.error(e); outcome = [e.message, true]; }
+            renderPayments();
+            renderWaiting();
+            showStatus(...outcome);
+        }
+
+        // Step 4: shipping-service finds the items' bins in inventory-service and books the delivery.
+        async function bookShipment() {
+            const id = Number(document.getElementById('shipCheckout').value);
+            const c = checkouts.find(x => x.id === id);
+            const address = document.getElementById('shipAddress').value.trim();
+            if (!c || !address) {
+                showStatus('Pick one of your orders and enter the delivery address.');
+                return;
+            }
+            let outcome;
+            try {
+                const s = await api(SHIP_API, { method: 'POST', headers: JSON_HEADERS, timeoutMs: ACTION_TIMEOUT,
+                    body: JSON.stringify({ checkoutId: id, customer: c.customer, address, lines: linesOf(c) }) });
+                shipments.set(id, s);
+                outcome = s.status === 'QUEUED'
+                    ? [`Shipment #${s.id} for checkout #${id} QUEUED: it is booked when inventory-service answers again`, false]
+                    : [`Shipment #${s.id} booked for checkout #${id} to ${s.address}: ${s.pickList}`, false];
+            } catch (e) { console.error(e); outcome = [e.message, true]; }
+            await loadShipments();
+            renderWaiting();
+            showStatus(...outcome);
         }
 
         async function showSummary() {
@@ -340,9 +609,23 @@
 
         loadInventory().then(renderBasket);
         loadOrders();
-        loadCheckouts();
+        renderCheckouts();
+        renderWaiting();
+        renderPayments();
+        loadShipments();
+        loadResilience('order');
+        loadResilience('ship');
+        loadTraffic();
         loadReconciliation();
         setInterval(loadReconciliation, 2000);
+        setInterval(loadTraffic, 3000);
+        // Keep your orders (a PENDING one confirms later, a QUEUED shipment is booked later) and the circuit breakers current.
+        setInterval(() => {
+            loadCheckouts(true);
+            loadShipments(true);
+            loadResilience('order');
+            loadResilience('ship');
+        }, 5000);
     </script>
 </body>
 </html>

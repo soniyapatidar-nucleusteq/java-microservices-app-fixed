@@ -3,6 +3,8 @@
 There are no scenario buttons and no error endpoints. Every log line below comes from one of two
 features used the normal way: the **Checkout** card (order-service, which calls inventory-service) and
 the **Supplier restock feed** card (inventory-service). Both are on http://localhost:8081.
+Scenario 9 also uses the Payment Service, Shipping Service and Customer traffic cards, and takes
+inventory-service down in Docker Desktop.
 
 The features have known defects, left in on purpose for the platform to catch. They are listed at the
 end of this file and are not marked in the code.
@@ -181,6 +183,120 @@ Use the shop as usual. A checkout alone makes about 12 calls in order-service an
 The only sign of the library in this repo is the `call-tracker` dependency in each `pom.xml`. The question for the platform is
 whether it can tell that these lines come from that library, and not from this repo's code. That matters
 most for the unstructured lines, which name nothing.
+
+### 9. inventory-service goes down: three cases
+One customer order goes through four services, in the order of the dashboard's cards
+(http://localhost:8081): **Inventory Service** (check the stock), **Order Service** (Checkout: place the
+order), **Payment Service** (take the payment) and **Shipping Service** (book the delivery).
+
+```
+Payment Service --> Order Service --> Inventory Service <-- Shipping Service
+ (asks what the        (reserves                             (finds each item's
+  order costs)          the stock)                            warehouse bin)
+```
+
+The load generator plays the shop's other customers all the time; the **Customer traffic** card shows what
+they saw in the last minute. Inventory Service is taken down in Docker Desktop (Containers,
+`java-microservices-app-fixed`, `inventory-service`): **Stop** is a crash, **Pause** is a hang (it takes
+connections but never answers). Keep the dashboard open while it is down: the page is served by
+inventory-service, so a reload fails until it is back.
+
+| Case | Resilience4j checkboxes (Order Service, Shipping Service) | Docker Desktop | Place order | Take payment | Book shipment |
+|---|---|---|---|---|---|
+| A | off | **Stop** | fails: inventory-service not reachable | fails: the order could not be placed | fails: inventory-service not reachable |
+| B | off | **Pause** | no answer; Order Service runs out of request threads | fails: Order Service does not answer | no answer |
+| C | on | **Pause** | accepted as `PENDING` | works | `QUEUED` |
+
+**Before every case** (everything works)
+1. Docker Desktop: inventory-service is running. Dashboard: the Customer traffic card shows no failures
+   (if its button says **Start customers**, click it).
+2. Order Service and Shipping Service cards: set the **Resilience4j on calls to inventory-service**
+   checkboxes for the case. Unticked, the badge reads `off: no timeout`; ticked, `circuit breaker CLOSED`.
+3. Inventory Service: **Check stock**. Green banner: `inventory-service: 11 items in stock, ...`.
+4. Order Service, Checkout: customer `demo-customer`, **Add to basket** 1 x Wireless Mouse, **Place order**.
+   Green banner `Checkout #N confirmed: $32.39 ...`; it shows under **Your checkouts**.
+5. Payment Service: checkout #N is selected. **Take payment**: `Payment #P captured for checkout #N ...`.
+6. Shipping Service: checkout #N is selected. Address `12 Harbour Road`, **Book shipment**:
+   `Shipment #S booked for checkout #N to 12 Harbour Road: B-02: 1 x Wireless Mouse`.
+
+**Case A: Inventory Service crashes (Stop), no Resilience4j**
+1. Docker Desktop: **Stop** inventory-service.
+2. Inventory Service: **Check stock**. Red banner: `No answer from inventory-service (/api/items): it is down or restarting`.
+3. Order Service: place the same order again. After a few seconds of retries, red banner:
+   `HTTP 503 - The order could not be placed: inventory-service not reachable. Please try again shortly.`
+   Your checkouts shows it `FAILED - inventory-service not reachable`; the Payment and Shipping cards
+   select it.
+4. Payment Service: **Take payment**. Red banner:
+   `HTTP 422 - Payment failed: the order for checkout #N could not be placed`.
+5. Shipping Service: **Book shipment**. Red banner:
+   `HTTP 503 - The shipment could not be booked: inventory-service not reachable. Please try again shortly.`
+6. Customer traffic: checkouts and shipments fail (`HTTP 503: ... inventory-service not reachable`).
+   Payments for orders placed before the crash still go through: Order Service itself keeps answering.
+7. Docker Desktop: **Start** inventory-service. After about 30 s, **Check stock** works again.
+
+Logs (each failing call: three WARN retries, then one ERROR with the stack trace, caused by
+`UnknownHostException: inventory-service`, or `Connect timed out` in the first seconds):
+
+| Service | Line |
+|---|---|
+| order-service | WARN `InventoryClient` `inventory-service is not reachable to reserve item 5 (attempt 1/3): UnknownHostException: inventory-service` |
+| order-service | ERROR `CheckoutWorkflow` `Checkout 1585 could not be placed, failed at reserve-stock: inventory-service is not reachable: could not reserve item 5 after 3 attempts (UnknownHostException: inventory-service)` |
+| order-service | `order-audit` `checkout 1585 cancelled for customer demo-customer: inventory-service not reachable` |
+| payment-service | ERROR `PaymentService` `Payment for checkout 1585 failed: the order could not be placed` |
+| shipping-service | WARN `InventoryClient` `inventory-service is not reachable to look up item 5 (attempt 1/3): UnknownHostException: inventory-service` |
+| shipping-service | ERROR `ShippingService` `Shipment for checkout 1585 not booked: inventory-service is not reachable: could not look up item 5 after 3 attempts (UnknownHostException: inventory-service)` |
+
+**Case B: Inventory Service hangs (Pause), no Resilience4j**
+Do steps 1-4 of *Before every case*, but do not pay for the order yet.
+1. Docker Desktop: **Pause** inventory-service.
+2. Customer traffic: within 30-60 s checkouts, payments and shipments all fail. Order Service and
+   Shipping Service call inventory-service with no read timeout, so every call waits for ever and holds
+   one of their 16 request threads. Once Order Service has none left, it answers nothing at all, not even
+   the questions Payment Service asks it. The Order Service and Shipping Service badges turn
+   `service not answering`.
+3. Order Service: place an order. After 10 s, red banner `POST .../api/checkout: no answer within 10 s`.
+4. Payment Service: take the payment for the order from step 4 of *Before every case*. Red banner:
+   `HTTP 503 - Payment failed: order-service did not answer within 3 s. Please try again shortly.`
+5. Shipping Service: **Book shipment**. After 10 s: `POST .../api/shipments: no answer within 10 s`.
+6. Docker Desktop: **Resume** inventory-service. The waiting calls are answered and everything works
+   again within about a minute.
+
+Logs: while the threads wait, Order Service and Shipping Service log no error of their own. Tomcat's
+stuck-thread detector reports them every 10 s, with each stuck thread's stack trace (in `InventoryClient`,
+reading the answer from inventory-service):
+
+| Service | Line |
+|---|---|
+| order-service | WARN `o.a.c.valves.StuckThreadDetectionValve` `Thread [http-nio-8082-exec-1] (id=[33]) has been active for [14,255] milliseconds (since [...]) to serve the same request for [http://order-service:8082/api/checkout] and may be stuck (configured threshold for this StuckThreadDetectionValve is [10] seconds). There is/are [N] thread(s) in total that are monitored by this Valve and may be stuck.` |
+| shipping-service | WARN `o.a.c.valves.StuckThreadDetectionValve` the same, for `http://shipping-service:8084/api/shipments` |
+| payment-service | ERROR `PaymentService` `Payment for checkout 117 failed: order-service did not answer within 3 s about checkout 117` (`SocketTimeoutException: Read timed out`) |
+
+**Case C: Inventory Service hangs (Pause), with Resilience4j**
+1. Tick both **Resilience4j on calls to inventory-service** checkboxes. Badges: `circuit breaker CLOSED`.
+   Do *Before every case*.
+2. Docker Desktop: **Pause** inventory-service.
+3. Customer traffic: no failures. Checkouts and shipments move to the **Fallback (202)** column; payments
+   stay OK. Within about 10 s both badges turn `circuit breaker OPEN`: calls to inventory-service now fail
+   at once, without waiting.
+4. Order Service: place an order. Green banner:
+   `Checkout #N accepted as PENDING (waiting for inventory-service): $32.39 from the last known prices`.
+5. Payment Service: **Take payment**. Green banner: `Payment #P captured for checkout #N: $32.39 from demo-customer (order PENDING)`.
+6. Shipping Service: **Book shipment**. Green banner:
+   `Shipment #S for checkout #N QUEUED: it is booked when inventory-service answers again`.
+7. Docker Desktop: **Resume** inventory-service. Within about 30 s the badges go `HALF_OPEN`, then
+   `CLOSED`; the order turns `CONFIRMED` and the shipment gets its pick list (both lists refresh on
+   their own).
+8. Untick both checkboxes to go back to cases A and B.
+
+Logs: no ERROR in any service; the fallbacks are WARN:
+
+| Service | Line |
+|---|---|
+| order-service, shipping-service | WARN `InventoryClient` `Circuit breaker 'inventory' moved from CLOSED to OPEN` (later `OPEN to HALF_OPEN`, `HALF_OPEN to CLOSED`) |
+| order-service | WARN `CheckoutWorkflow` `Checkout N accepted as PENDING (fallback), total 32.39 from the last known prices: circuit breaker 'inventory' is OPEN, inventory-service was not called to reserve item 5. Its stock is reserved when inventory-service answers again` |
+| shipping-service | WARN `ShippingService` `Shipment S for checkout N QUEUED (fallback): circuit breaker 'inventory' is OPEN, inventory-service was not called to look up item 5. It is booked when inventory-service answers again` |
+| payment-service | INFO `PaymentService` `Payment P captured for checkout N: 32.39 from demo-customer (order PENDING)` |
+| order-service | INFO `PendingCheckouts` `Checkout N confirmed after waiting for inventory-service` (after Resume) |
 
 ## Known defects (left in on purpose)
 

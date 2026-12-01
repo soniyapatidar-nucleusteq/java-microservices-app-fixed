@@ -21,16 +21,39 @@ public class CheckoutController {
     private final CheckoutWorkflow workflow;
     private final CheckoutRepository checkouts;
     private final CustomerSummary summaries;
+    private final InventoryClient inventory;
 
-    public CheckoutController(CheckoutWorkflow workflow, CheckoutRepository checkouts, CustomerSummary summaries) {
+    public CheckoutController(CheckoutWorkflow workflow, CheckoutRepository checkouts, CustomerSummary summaries,
+                              InventoryClient inventory) {
         this.workflow = workflow;
         this.checkouts = checkouts;
         this.summaries = summaries;
+        this.inventory = inventory;
     }
 
+    /** 201 when confirmed; 202 when accepted as PENDING because inventory-service is unavailable. */
     @PostMapping
     public ResponseEntity<Checkout> checkout(@RequestBody CheckoutRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(workflow.run(request));
+        Checkout checkout = workflow.run(request);
+        HttpStatus status = checkout.getStatus() == Checkout.Status.PENDING ? HttpStatus.ACCEPTED : HttpStatus.CREATED;
+        return ResponseEntity.status(status).body(checkout);
+    }
+
+    /** How checkout calls inventory-service: resilience4j true (timeout, circuit breaker, fallback) or false. */
+    public record Settings(Boolean resilience4j, String circuitBreaker) {}
+
+    @GetMapping("/settings")
+    public Settings settings() {
+        return new Settings(inventory.isResilience4j(), inventory.circuitBreakerState());
+    }
+
+    @PutMapping("/settings")
+    public Settings updateSettings(@RequestBody Settings settings) {
+        if (settings == null || settings.resilience4j() == null) {
+            throw new InvalidCheckoutException("Send resilience4j: true or false");
+        }
+        inventory.setResilience4j(settings.resilience4j());
+        return settings();
     }
 
     @GetMapping
@@ -65,7 +88,14 @@ public class CheckoutController {
 
     @ExceptionHandler(InventoryUnavailableException.class)
     public ResponseEntity<Map<String, Object>> unavailable(InventoryUnavailableException e) {
-        return error(HttpStatus.SERVICE_UNAVAILABLE, "Inventory is not reachable right now, please try again shortly");
+        ResponseEntity<Map<String, Object>> answer = error(HttpStatus.SERVICE_UNAVAILABLE,
+            "The order could not be placed: " + e.getReason() + ". Please try again shortly.");
+        if (e.getCheckoutId() == null) {
+            return answer;
+        }
+        Map<String, Object> body = new java.util.LinkedHashMap<>(answer.getBody());
+        body.put("checkout", e.getCheckoutId());   // recorded as FAILED
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
     }
 
     @ExceptionHandler(RuntimeException.class)

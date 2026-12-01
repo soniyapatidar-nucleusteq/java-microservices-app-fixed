@@ -51,21 +51,30 @@ public class CheckoutWorkflow {
     public Checkout run(CheckoutRequest request) {
         validate(request);
         int units = request.lines().stream().mapToInt(CheckoutRequest.Line::quantity).sum();
-        Checkout checkout = checkouts.save(new Checkout(request.customer().trim(), request.couponCode(), units));
+        Checkout checkout = checkouts.save(new Checkout(request.customer().trim(), request.couponCode(), units, basket(request.lines())));
         long id = checkout.getId();
         log.info("Checkout {} started for {}: {} lines, {} units", id, checkout.getCustomer(), request.lines().size(), units);
+        return process(checkout, request.lines());
+    }
 
+    /**
+     * Runs the steps of a new checkout, or of one accepted earlier as PENDING (PendingCheckouts).
+     * While calls to inventory-service go through Resilience4j and it is unavailable, the checkout is
+     * not failed: it is accepted as PENDING instead (hold).
+     */
+    public Checkout process(Checkout checkout, List<CheckoutRequest.Line> lines) {
+        long id = checkout.getId();
         String step = "reserve-stock";
         List<PricingEngine.PricedLine> held = new ArrayList<>();
         try {
-            for (CheckoutRequest.Line line : request.lines()) {
+            for (CheckoutRequest.Line line : lines) {
                 InventoryClient.StockItem item = inventory.reserve(line.itemId(), line.quantity(), id);
                 held.add(new PricingEngine.PricedLine(item.id(), item.name(), line.quantity(), item.unitPrice()));
             }
             trace.step(step, id, "ok");
 
             step = "price";
-            PricingEngine.Quote quote = pricing.quote(held, request.couponCode());
+            PricingEngine.Quote quote = pricing.quote(held, checkout.getCouponCode());
             trace.step(step, id, "ok");
 
             step = "record-orders";
@@ -84,7 +93,7 @@ public class CheckoutWorkflow {
                 quote.subtotal(), quote.volumeDiscount(), quote.couponDiscount(), quote.tax(), quote.total());
             audit.confirmed(checkout);
 
-            double invoice = invoiceCheck.invoiceTotal(held, request.couponCode());
+            double invoice = invoiceCheck.invoiceTotal(held, checkout.getCouponCode());
             if (!invoiceCheck.matches(checkout.getTotal(), invoice)) {
                 audit.invoiceMismatch(checkout, invoice);
             }
@@ -96,10 +105,14 @@ public class CheckoutWorkflow {
             fail(checkout, held, e instanceof OutOfStockException ? "out of stock" : "invalid basket");
             throw e;
         } catch (InventoryUnavailableException e) {
+            if (inventory.isResilience4j()) {
+                trace.step(step, id, "pending");
+                return hold(checkout, held, lines, e);
+            }
             trace.step(step, id, "failed");
-            log.error("Checkout {} failed at {}: {}", id, step, e.getMessage(), e);
-            fail(checkout, held, "inventory unavailable");
-            throw e;
+            log.error("Checkout {} could not be placed, failed at {}: {}", id, step, e.getMessage(), e);
+            fail(checkout, held, e.getReason());
+            throw e.forCheckout(id);
         } catch (RuntimeException e) {
             trace.step(step, id, "failed");
             log.warn("Checkout {} failed at {}: {}", id, step, e.toString());
@@ -141,6 +154,13 @@ public class CheckoutWorkflow {
 
     /** Puts back what was reserved, then records the checkout as failed. */
     private void fail(Checkout checkout, List<PricingEngine.PricedLine> held, String reason) {
+        release(checkout, held);
+        checkout.fail(reason);
+        checkouts.save(checkout);
+        audit.cancelled(checkout, reason);
+    }
+
+    private void release(Checkout checkout, List<PricingEngine.PricedLine> held) {
         for (PricingEngine.PricedLine line : held) {
             try {
                 inventory.release(line.itemId(), line.quantity(), checkout.getId());
@@ -149,8 +169,52 @@ public class CheckoutWorkflow {
                     checkout.getId(), line.quantity(), line.name(), e.getMessage());
             }
         }
-        checkout.fail(reason);
+    }
+
+    /**
+     * Fallback while inventory-service is unavailable (Resilience4j on): the checkout is accepted as
+     * PENDING, priced from the items' last known prices. PendingCheckouts reserves its stock and confirms
+     * it once inventory-service answers again. An item that was never seen cannot be priced: the checkout
+     * then fails as it would without the fallback.
+     */
+    private Checkout hold(Checkout checkout, List<PricingEngine.PricedLine> held, List<CheckoutRequest.Line> lines,
+                          InventoryUnavailableException cause) {
+        release(checkout, held);
+        List<PricingEngine.PricedLine> priced = new ArrayList<>();
+        for (CheckoutRequest.Line line : lines) {
+            InventoryClient.StockItem item = inventory.lastKnown(line.itemId());
+            if (item == null) {
+                log.error("Checkout {} could not be placed: item {} has no known price and {}",
+                    checkout.getId(), line.itemId(), cause.getMessage(), cause);
+                fail(checkout, List.of(), cause.getReason());
+                throw cause.forCheckout(checkout.getId());
+            }
+            priced.add(new PricingEngine.PricedLine(item.id(), item.name(), line.quantity(), item.unitPrice()));
+        }
+        checkout.hold(pricing.quote(priced, checkout.getCouponCode()), "waiting for inventory-service");
         checkouts.save(checkout);
-        audit.cancelled(checkout, reason);
+        log.warn("Checkout {} accepted as PENDING (fallback), total {} from the last known prices: {}. "
+            + "Its stock is reserved when inventory-service answers again", checkout.getId(), checkout.getTotal(),
+            cause.getMessage());
+        return checkout;
+    }
+
+    /** "5x1,7x2": item id x units, per basket line. */
+    static String basket(List<CheckoutRequest.Line> lines) {
+        StringBuilder text = new StringBuilder();
+        for (CheckoutRequest.Line line : lines) {
+            if (text.length() > 0) text.append(',');
+            text.append(line.itemId()).append('x').append(line.quantity());
+        }
+        return text.toString();
+    }
+
+    static List<CheckoutRequest.Line> lines(String basket) {
+        List<CheckoutRequest.Line> lines = new ArrayList<>();
+        for (String line : basket.split(",")) {
+            String[] parts = line.split("x");
+            lines.add(new CheckoutRequest.Line(Long.parseLong(parts[0]), Integer.parseInt(parts[1])));
+        }
+        return lines;
     }
 }
