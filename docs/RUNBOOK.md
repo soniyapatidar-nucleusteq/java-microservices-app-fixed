@@ -1,13 +1,13 @@
-# Runbook: Shop service incidents (inventory-service, order-service)
+# Runbook: Shop service incidents (inventory-service, order-service, payment-service, shipping-service)
 
-This runbook is for on-call engineers handling incidents in the shop system: how to recognise each incident seen in inventory-service, order-service and their database, what it affects, what causes it, and how to recover. Each ends with a drill to reproduce it in a test environment.
+This runbook is for on-call engineers handling incidents in the shop system: how to recognise each incident seen in inventory-service, order-service, payment-service, shipping-service and their database, what it affects, what causes it, and how to recover. Each ends with a drill to reproduce it in a test environment.
 
 | | |
 |---|---|
-| **Services** | `inventory-service` (8081), `order-service` (8082), `pgbouncer` (6432, internal), `postgres` (5432, internal) |
+| **Services** | `inventory-service` (8081), `order-service` (8082), `payment-service` (8083), `shipping-service` (8084), `loadgenerator` (8085, simulated customers), `pgbouncer` (6432, internal), `postgres` (5432, internal) |
 | **Applies to** | Branch `main`, deployed with `docker compose` |
 | **Last reviewed** | 2026-12-01 |
-| **Related** | [Architecture overview](ARCHITECTURE.md) · [API contracts and service dependencies](API_CONTRACTS.md) · [Log scenarios](../LOG_SCENARIOS.md) |
+| **Related** | [Architecture overview](DESIGN.md) · [API contracts and service dependencies](API_CONTRACTS.md) · [Log scenarios](../LOG_SCENARIOS.md) |
 
 Run the commands from the repository root (where `docker-compose.yml` is). Replace `localhost` with
 the server's host name when you are not on it. **Drills are for test environments only.** They
@@ -21,28 +21,50 @@ create real checkouts, change stock, or take the system down.
 |---|---|---|---|
 | Dashboard and inventory API | `inventory-service` | 8081 | pgbouncer |
 | Orders and checkout API | `order-service` | 8082 | pgbouncer, inventory-service |
+| Payments API | `payment-service` | 8083 | pgbouncer, order-service |
+| Shipments API | `shipping-service` | 8084 | pgbouncer, inventory-service |
+| Simulated customers | `loadgenerator` | 8085 | order-service, payment-service, shipping-service, inventory-service |
 | Connection pooler | `pgbouncer` | 6432 (internal) | postgres |
 | Database `shop` | `postgres` | 5432 (internal) | n/a |
 
 **Things to know**
 
 - There is **one database connection for the whole system**. PgBouncer lends it to one transaction
-  at a time. Anything that holds it stops both services, and a request that waits more than 5 s for
+  at a time. Anything that holds it stops every service, and a request that waits more than 5 s for
   it is refused.
 - Checkout calls inventory-service for every basket line. The dashboard page is served by
   inventory-service.
+- Every shipment looks each item up in inventory-service too. Every payment asks order-service what
+  the checkout costs (3 s timeout), so payments stop when order-service stops answering.
+- order-service and shipping-service each have **16 request threads**. Their calls to
+  inventory-service run in one of two modes, switched from the dashboard's checkboxes (or the settings
+  endpoints below); a restart goes back to `INVENTORY_RESILIENCE4J` (default `false`):
+  - off: no read timeout. If inventory-service hangs, every call waits for ever and holds a thread.
+  - on (Resilience4j): 2 s timeout and circuit breaker `inventory`; checkouts are accepted as
+    `PENDING` and shipments `QUEUED` while inventory-service is unavailable, and finished later.
+- `loadgenerator` sends simulated customer traffic all the time (checkouts, payments, shipments,
+  supplier restocks). The dashboard's **Customer traffic** card shows what it saw in the last minute,
+  and stops / starts it.
 - **Never run `docker compose down`** on a live system. Postgres has no volume, and `down` deletes
   all data.
 
 **Health check**
 
 ```bash
-docker compose ps                                     # all four up, postgres "healthy"
+docker compose ps                                     # all seven up, postgres "healthy"
 curl -s -o /dev/null -w "inventory %{http_code} in %{time_total}s\n" http://localhost:8081/api/items
 curl -s -o /dev/null -w "orders    %{http_code} in %{time_total}s\n" http://localhost:8082/api/orders
-curl -s http://localhost:8082/actuator/health; echo   # {"status":"UP"}
+curl -s -o /dev/null -w "payments  %{http_code} in %{time_total}s\n" http://localhost:8083/api/payments
+curl -s -o /dev/null -w "shipments %{http_code} in %{time_total}s\n" http://localhost:8084/api/shipments
+curl -s -m 5 http://localhost:8082/actuator/health; echo   # {"status":"UP"}; no answer = no free request thread
+curl -s http://localhost:8083/actuator/health; echo   # {"status":"UP"}; does not cover order-service
+curl -s -m 5 http://localhost:8084/actuator/health; echo   # {"status":"UP"}; does not cover inventory-service
+curl -s http://localhost:8082/api/checkout/settings; echo    # {"resilience4j":false,"circuitBreaker":"CLOSED"}
+curl -s http://localhost:8084/api/shipments/settings; echo   # same, for shipping-service
+curl -s http://localhost:8085/api/traffic; echo              # simulated customers: last minute, per call
 curl -s http://localhost:8081/api/reconciliation; echo
-docker compose logs --since 15m order-service inventory-service | grep -E " ERROR |^ERROR"
+docker compose logs --since 15m order-service inventory-service payment-service shipping-service | grep -E " ERROR |^ERROR"
+docker compose logs --since 15m order-service shipping-service | grep "may be stuck"
 docker compose logs --since 15m pgbouncer | grep -E "query_wait_timeout|closing because"
 ```
 
@@ -56,8 +78,8 @@ works even while PgBouncer's connection is held:
 |---|---|---|---|---|---|
 | 3.1 | Database connection exhausted during stock reconciliation | inventory-service, order-service, pgbouncer | Application | Critical | `StockReconciliation.checkAll` |
 | 3.2 | Connection acquisition interrupted when reconciliation is cancelled | inventory-service | Follow-on of 3.1 | Low | `StockReconciliation.cancel` (expected) |
-| 3.3 | inventory-service unavailable: checkout `503` | order-service | Infrastructure | High | `service:inventory-service` |
-| 3.4 | Postgres starting up | postgres, both services | Infrastructure | High (transient) | `service:postgres` |
+| 3.3 | inventory-service unavailable: checkout `503` | order-service, shipping-service, payment-service (`422` for the failed order) | Infrastructure | High | `service:inventory-service` |
+| 3.4 | Postgres starting up | postgres, all four shop services | Infrastructure | High (transient) | `service:postgres` |
 | 3.5 | Supplier feed `500`: header without `unitPrice` | inventory-service | Application | Medium | `SupplierFeedImporter.importFeed` |
 | 3.6 | Packing slip held: no bin location | order-service | Application / data | Medium | Items created without a bin (`SupplierFeedImporter.importFeed`) |
 | 3.7 | Packing slip look-up failed: item deleted | order-service, inventory-service | Data | Low | Item deleted while orders still reference it |
@@ -65,6 +87,7 @@ works even while PgBouncer's connection is held:
 | 3.9 | Checkout `500`: unknown coupon code | order-service | Application | High | `PricingEngine.couponDiscount` |
 | 3.10 | Checkout `500`: basket of 15 units or more | order-service | Application | High | `PricingEngine.volumeRate` |
 | 3.11 | Customer summary `500` | order-service | Application | Low | `CustomerSummary.of` |
+| 3.12 | inventory-service hangs: order-service and shipping-service stop answering | order-service, shipping-service, payment-service | Infrastructure, worsened by configuration | Critical | `service:inventory-service`; no read timeout while Resilience4j is off |
 
 Stock left reserved after a failed checkout is handled in §4. Warnings that need no incident
 response are in §5.
@@ -74,7 +97,7 @@ response are in §5.
 ### 3.1 Database connection exhausted during stock reconciliation
 
 **What you see**
-- Requests to **both** services take about 5 s and then fail. order-service `/actuator/health` is `DOWN`.
+- Requests to **every** service take about 5 s and then fail. The `/actuator/health` of order-service, payment-service and shipping-service is `DOWN`.
 - inventory-service, on the reconciliation worker threads (`reconcile-{run}-worker-{n}`):
   ```
   ERROR ... [cile-1-worker-4] o.h.engine.jdbc.spi.SqlExceptionHelper : ... logExceptions - FATAL: query_wait_timeout
@@ -94,15 +117,15 @@ response are in §5.
   exhausted", "Psql exception", "Database connection closed", "SQL backend I/O error", "Failure".
   They are all this one incident.
 
-**Impact:** every database call of both services fails: inventory list, reservations, supplier
-feeds, order list, checkout, customer summary. It lasts until the run is cancelled.
+**Impact:** every database call of every service fails: inventory list, reservations, supplier
+feeds, order list, checkout, customer summary, payments, shipments. It lasts until the run is cancelled.
 See [API_CONTRACTS.md §9.3](API_CONTRACTS.md#93-database-path-unavailable-or-saturated).
 
 **Cause:** `StockReconciliation.coordinate` runs `StockReconciliation.checkAll` inside one read-only
 transaction, which holds PgBouncer's only server connection for the whole run. `checkAll` hands each
 item's ledger query (`StockMovementRepository.ledgerStock`) to 4 worker threads. Each worker needs a
 connection of its own, so it waits 5 s, is refused, and the item is retried in the next pass, with no
-limit on passes. The run never finishes, and every other request in both services queues behind it.
+limit on passes. The run never finishes, and every other request in every service queues behind it.
 
 **Confirm:** `curl -s http://localhost:8081/api/reconciliation` shows `"state":"running"` with
 `retrying` equal to `items`. In `psql`, PgBouncer's session is `idle in transaction` with an old
@@ -112,13 +135,13 @@ limit on passes. The run never finishes, and every other request in both service
 **Mitigate**
 1. Cancel the run: `curl -s -X POST http://localhost:8081/api/reconciliation/cancel`
 2. Expect a burst of `inventory-pool - Interrupted during connection acquisition` errors as the workers stop (§3.2).
-3. Check that both services answer again within a second (health check, §1).
+3. Check that all services answer again within a second (health check, §1).
 4. Do not start another reconciliation until the fix is deployed.
 
 **Fix (code, inventory-service):** in `StockReconciliation.checkAll`, run the ledger checks without
 holding the snapshot transaction while the workers wait, and stop after a fixed number of passes.
 
-**Verify:** both APIs answer `200` in under a second. No new `query_wait_timeout` in
+**Verify:** all four APIs answer `200` in under a second. No new `query_wait_timeout` in
 `docker compose logs --since 2m pgbouncer`. Health is `UP`.
 
 **Drill**
@@ -152,50 +175,76 @@ workers' waits for a connection.
 ### 3.3 inventory-service unavailable: checkout `503`
 
 **What you see**
-- Checkout answers `503`: "Inventory is not reachable right now, please try again shortly".
-- order-service, three times per call:
+- Checkout answers `503` with the id of the checkout it recorded as `FAILED`:
+  `{"status":503,"message":"The order could not be placed: inventory-service not reachable. Please try again shortly.","checkout":1585,...}`.
+- order-service, three times per call, then once:
   ```
-  WARN  ... c.e.order.checkout.InventoryClient : Inventory reserve of item 1 did not go through (attempt 1/3): I/O error on POST request for "http://inventory-service:8081/api/stock/1/reserve": inventory-service
-  ERROR ... c.e.order.checkout.CheckoutWorkflow : Checkout 7 failed at reserve-stock: Retries exhausted after 3 attempts calling inventory-service to reserve item 1
+  WARN  ... c.e.order.checkout.InventoryClient : (InventoryClient.java:157) call - inventory-service is not reachable to reserve item 5 (attempt 1/3): UnknownHostException: inventory-service
+  ERROR ... c.e.order.checkout.CheckoutWorkflow : (CheckoutWorkflow.java:113) process - Checkout 1585 could not be placed, failed at reserve-stock: inventory-service is not reachable: could not reserve item 5 after 3 attempts (UnknownHostException: inventory-service)
   ```
-  with `InventoryUnavailableException` caused by `UnknownHostException` (container stopped),
-  `Connection refused` or `Read timed out`.
-- `order-audit`: `checkout 7 cancelled for customer acme-corp: inventory unavailable`.
-- The dashboard at `:8081` does not load. On a page that is already open, the order cards still work.
+  with `InventoryUnavailableException` caused by `UnknownHostException` (container stopped) or, in
+  the first seconds after the stop, `SocketTimeoutException: Connect timed out`.
+- `order-audit`: `checkout 1585 cancelled for customer demo-customer: inventory-service not reachable`.
+  The checkout shows `FAILED - inventory-service not reachable`.
+- The dashboard at `:8081` does not load. On a page that is already open, **Check stock** says
+  `No answer from inventory-service (/api/items): it is down or restarting`; the Order, Payment and
+  Shipping cards still work.
+- **Book shipment** answers `503`: "The shipment could not be booked: inventory-service not reachable.
+  Please try again shortly." shipping-service logs three WARN lines per call, then an ERROR with the
+  stack trace:
+  ```
+  WARN  ... com.example.shipping.InventoryClient : ... call - inventory-service is not reachable to look up item 5 (attempt 1/3): UnknownHostException: inventory-service
+  ERROR ... com.example.shipping.ShippingService : ... locate - Shipment for checkout 1585 not booked: inventory-service is not reachable: could not look up item 5 after 3 attempts (UnknownHostException: inventory-service)
+  ```
+- **Take payment** for the checkout that failed answers `422`: "Payment failed: the order for
+  checkout 1585 could not be placed", and payment-service logs:
+  ```
+  ERROR ... com.example.payment.PaymentService : ... capture - Payment for checkout 1585 failed: the order could not be placed
+  ```
+  Payments of checkouts confirmed before the outage go through: payment-service only asks
+  order-service, which keeps answering.
+- Customer traffic card: checkouts and shipments fail (`HTTP 503: ... inventory-service not
+  reachable`), payments do not. order-service, payment-service and shipping-service
+  `/actuator/health` stay `UP`.
 
-**Impact:** no checkouts and no packing slips. No inventory, supplier feed or reconciliation actions.
-Order lists, direct orders and checkout history still work
-([API_CONTRACTS.md §9.1](API_CONTRACTS.md#91-inventory-service-unavailable)).
+**Impact:** no checkouts, no packing slips and no shipments; the checkouts placed meanwhile are
+`FAILED` and cannot be paid. No inventory, supplier feed or reconciliation actions. Order lists,
+direct orders, checkout history, payments of earlier checkouts and the payment and shipment lists
+still work ([API_CONTRACTS.md §9.1](API_CONTRACTS.md#91-inventory-service-unavailable)).
 
 **Cause:** infrastructure. inventory-service is stopped, crashed or restarting, or its name does not
-resolve on the compose network. `InventoryClient.call` is only where it surfaces. The code is not at
-fault.
+resolve on the compose network. `InventoryClient.call` (order-service, shipping-service) is only where
+it surfaces. The code is not at fault. If inventory-service is running but does not answer, see §3.12.
 
 **Mitigate**
-5. `docker compose ps inventory-service`. If it exited, read `docker compose logs --tail 200 inventory-service` (look for `OutOfMemoryError`, `Killed`, `APPLICATION FAILED TO START`).
+5. `docker compose ps inventory-service`. If it exited, read `docker compose logs --tail 200 inventory-service` (look for `OutOfMemoryError`, `Killed`, `APPLICATION FAILED TO START`). If it shows `(Paused)` or runs but does not answer, go to §3.12.
 6. Start it: `docker compose start inventory-service` (or `docker compose up -d inventory-service`).
 7. If it runs but cannot be reached: `docker compose exec order-service getent hosts inventory-service` must print an address.
-8. Once it is back, check for stock left reserved by checkouts that failed part-way (§4).
+8. Once it is back, check for stock left reserved by checkouts that failed part-way (§4). Shipments refused with `503` and payments refused with `422` were not saved and need no clean-up; the `FAILED` checkouts must be placed again.
 
-**Verify:** `/api/items` answers `200`. A checkout returns `201`. No new `did not go through` lines.
+**Verify:** `/api/items` answers `200`. A checkout returns `201`, and so do its payment and shipment.
+No new `inventory-service is not reachable` lines; the Customer traffic card shows no failures.
 
 **Drill**
 ```bash
 docker compose stop inventory-service
 curl -s -X POST http://localhost:8082/api/checkout -H "Content-Type: application/json" \
-  -d '{"customer":"acme-corp","lines":[{"itemId":1,"quantity":1}]}'; echo      # 503 after ~1.5 s
+  -d '{"customer":"demo-customer","lines":[{"itemId":5,"quantity":1}]}'; echo   # 503 after ~1.5-6 s, with "checkout"
 docker compose start inventory-service
 ```
+
+The same outage from the dashboard, with the payment and the shipment, is case A of scenario 9 in
+[LOG_SCENARIOS.md](../LOG_SCENARIOS.md#9-inventory-service-goes-down-three-cases).
 
 ### 3.4 Postgres starting up
 
 **What you see**
 - postgres: `FATAL:  the database system is starting up`.
-- Requests to both services fail for the few seconds Postgres takes to start. The services' errors
+- Requests to all services fail for the few seconds Postgres takes to start. The services' errors
   look like §3.1 (`An I/O error occurred while sending to the backend`, `This connection has been closed`).
 - Observability platform: an incident on `postgres` ("Unavailable").
 
-**Impact:** both services fail every database call until Postgres accepts connections. Usually a
+**Impact:** every service fails every database call until Postgres accepts connections. Usually a
 few seconds.
 
 **Cause:** infrastructure. Postgres was restarted (host reboot, `docker compose restart postgres`,
@@ -203,7 +252,7 @@ a fresh `up`) while the services were taking traffic.
 
 **Mitigate**
 9. Wait for `docker compose ps postgres` to show `healthy`. The services reconnect on their own.
-10. If Postgres came back **empty** (its container was recreated), restart both services so they recreate their tables and seed data: `docker compose restart inventory-service order-service`.
+10. If Postgres came back **empty** (its container was recreated), restart the four services so they recreate their tables (inventory-service and order-service also re-seed their data): `docker compose restart inventory-service order-service payment-service shipping-service`. The restart sets the Resilience4j switches of order-service and shipping-service back to `INVENTORY_RESILIENCE4J`.
 
 **Verify:** health check (§1) passes, and `GET /api/items` lists items.
 
@@ -411,11 +460,70 @@ averages, without checking for zero.
 curl -s "http://localhost:8082/api/checkout/summary?customer=initech"; echo
 ```
 
+### 3.12 inventory-service hangs: order-service and shipping-service stop answering
+
+**What you see**
+- inventory-service is running (or `(Paused)` in `docker compose ps`) but `/api/items` gets no
+  answer. It logs nothing.
+- Checkouts and shipments get no answer: the dashboard gives up after 10 s (`no answer within 10 s`),
+  callers with a timeout time out. Within 30-60 s under customer traffic, order-service and
+  shipping-service stop answering **everything**, `/actuator/health` included: the Order Service and
+  Shipping Service badges on the dashboard read `service not answering`.
+- order-service and shipping-service log no error of their own. Every 10 s Tomcat's stuck-thread
+  detector reports each request thread waiting for inventory-service, with the thread's stack trace
+  (in `InventoryClient`, reading the answer):
+  ```
+  WARN ... o.a.c.valves.StuckThreadDetectionValve : ... log - Thread [http-nio-8082-exec-1] (id=[33]) has been active for [14,255] milliseconds (since [...]) to serve the same request for [http://order-service:8082/api/checkout] and may be stuck (configured threshold for this StuckThreadDetectionValve is [10] seconds). There is/are [16] thread(s) in total that are monitored by this Valve and may be stuck.
+  ```
+  and the same in shipping-service for `/api/shipments`. 16 stuck threads is all of them.
+- **Take payment** answers `503`: "Payment failed: order-service did not answer within 3 s. Please
+  try again shortly." payment-service logs, with the stack trace (`SocketTimeoutException: Read timed out`):
+  ```
+  ERROR ... com.example.payment.PaymentService : ... capture - Payment for checkout 117 failed: order-service did not answer within 3 s about checkout 117
+  ```
+- Customer traffic card: checkouts, payments and shipments all failing (`no answer within 5 s`,
+  `HTTP 503: Payment failed: order-service did not answer within 3 s ...`).
+
+**Impact:** no checkouts, no payments, no shipments, and none of order-service's or
+shipping-service's other endpoints (lists, summary, reprint, settings) while their threads are used
+up. Checkouts that were waiting finish when inventory-service answers again; their callers have
+given up by then, so customers may retry and see `Checkout N is already paid` / `already shipped`.
+
+**Cause:** infrastructure: inventory-service accepts connections but does not answer (hung JVM,
+paused container, long GC pause). Made worse by configuration: with Resilience4j off (the default),
+order-service and shipping-service call inventory-service with **no read timeout**, so each call holds
+one of their 16 request threads until it answers. payment-service fails only because order-service
+does not answer it.
+
+**Mitigate**
+21. `docker compose ps inventory-service`. `(Paused)`: `docker compose unpause inventory-service`. Running but not answering: `docker compose restart inventory-service`.
+22. To keep the shop working while inventory-service is unavailable, switch order-service and shipping-service to Resilience4j (or tick the two checkboxes on the dashboard). Threads already stuck stay stuck until inventory-service answers or the service restarts:
+    `curl -s -X PUT http://localhost:8082/api/checkout/settings -H "Content-Type: application/json" -d '{"resilience4j":true}'; echo`
+    `curl -s -X PUT http://localhost:8084/api/shipments/settings -H "Content-Type: application/json" -d '{"resilience4j":true}'; echo`
+23. If order-service or shipping-service does not answer the settings call (all threads stuck), restart it: `docker compose restart order-service shipping-service`. The setting comes back from `INVENTORY_RESILIENCE4J`; set it again after the restart.
+24. With Resilience4j on, checkouts are accepted as `PENDING` (`202`) and shipments `QUEUED` (`202`); payments work. Watch the circuit breaker: `curl -s http://localhost:8082/api/checkout/settings` shows `OPEN` while inventory-service is unavailable, then `HALF_OPEN` and `CLOSED` once it answers. The `PENDING` checkouts and `QUEUED` shipments are finished within about 30 s after that, with no action.
+
+**Verify:** `/api/items` answers. order-service and shipping-service health answer `UP` in under a
+second. No new `may be stuck` lines; the Customer traffic card shows no failures. With Resilience4j
+on: both breakers `CLOSED`, no `PENDING` checkout with `waiting for inventory-service` left.
+
+**Drill:** scenario 9 in [LOG_SCENARIOS.md](../LOG_SCENARIOS.md#9-inventory-service-goes-down-three-cases),
+case B (Resilience4j off: the services stop answering) and case C (Resilience4j on: checkouts
+`PENDING`, shipments `QUEUED`, payments work). Needs the customer traffic running. In short:
+```bash
+docker compose pause inventory-service
+sleep 60
+curl -s -m 5 -o /dev/null -w "order health %{http_code}\n" http://localhost:8082/actuator/health   # 000: no answer
+docker compose unpause inventory-service
+```
+
 ## 4. Follow-up: stock left reserved
 
-After §3.1, §3.3 or an order-service restart, units may stay reserved for checkouts that never
+After §3.1, §3.3, §3.12 or an order-service restart, units may stay reserved for checkouts that never
 finished. order-service logs `Checkout {id}: could not return {n} x '{item}' to stock, release them
-by hand: ...` when a release fails, and a checkout cut off by a restart stays `PENDING`.
+by hand: ...` when a release fails, and a checkout cut off by a restart stays `PENDING`. A `PENDING`
+checkout with a `pending_reason` (`waiting for inventory-service`) is a Resilience4j fallback: it holds
+no stock yet, and order-service finishes it on its own once inventory-service answers. Leave it alone.
 
 List what is still held (read-only, in `psql`):
 
@@ -431,9 +539,9 @@ having sum(m.delta) < 0
 order by c.id, m.item_id;
 ```
 
-21. With inventory-service up, return each row's units once: `curl -s -X POST "http://localhost:8081/api/stock/{item_id}/release?units={units_held}&checkout={checkout}"`. Releases are not idempotent, so never send one twice.
-22. Run the query again. It must return no rows.
-23. For checkouts still `PENDING`, and only with the order-service owner's approval: `update checkouts set status = 'FAILED', failure_reason = 'stock released manually' where id = {checkout} and status = 'PENDING';`
+25. With inventory-service up, return each row's units once: `curl -s -X POST "http://localhost:8081/api/stock/{item_id}/release?units={units_held}&checkout={checkout}"`. Releases are not idempotent, so never send one twice.
+26. Run the query again. It must return no rows.
+27. For checkouts still `PENDING` without a `pending_reason`, and only with the order-service owner's approval: `update checkouts set status = 'FAILED', failure_reason = 'stock released manually' where id = {checkout} and status = 'PENDING';`
 
 ## 5. Warnings that need no incident response
 
@@ -450,6 +558,6 @@ order by c.id, m.item_id;
 |---|---|---|
 | inventory-service | Inventory service owner, _fill in_ | §3.1, §3.2, §3.5, §3.6, §3.7 |
 | order-service | Order service owner, _fill in_ | §3.8–§3.11, §4 |
-| Platform (Docker host, Postgres, PgBouncer) | Platform on-call, _fill in_ | §3.3, §3.4 |
+| Platform (Docker host, Postgres, PgBouncer) | Platform on-call, _fill in_ | §3.3, §3.4, §3.12 |
 | Warehouse | Warehouse lead, _fill in_ | §3.6, §3.7 |
 | Finance | Finance, _fill in_ | Invoice check warnings (§5) |
