@@ -992,7 +992,7 @@ rest of the dashboard and inventory-service are not affected.
 
 When order-service or shipping-service starts again, Resilience4j is back at `INVENTORY_RESILIENCE4J`
 (default `false`), whatever it was switched to before; the remembered prices of order-service are lost.
-When loadgenerator starts again, the customers start at once if `TRAFFIC_AUTOSTART` is `true` (default).
+When loadgenerator starts again, the customers stay stopped until Start customers is clicked (unless `TRAFFIC_AUTOSTART` is `true`; default `false`).
 
 ## 10. Change control
 
@@ -1194,7 +1194,7 @@ Consumers: Dashboard (Shipping Service card, checkbox).
 ## 13. loadgenerator API
 
 loadgenerator plays the shop's other customers (§4.11), so that the services are under load as in
-production. It starts with the service when `TRAFFIC_AUTOSTART` is `true` (default); `TRAFFIC_SHOPPERS`
+production. It starts only when Start customers is clicked (or with the service when `TRAFFIC_AUTOSTART` is `true`; default `false`); `TRAFFIC_SHOPPERS`
 sets the number of shoppers (default 8). It has no database and logs only when it starts and stops.
 
 **Row** (what the simulated customers saw for one call, over the last 60 s):

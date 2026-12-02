@@ -228,8 +228,8 @@ Spring Boot web application with no database, built from `loadgenerator/`. Packa
 Every call gives up after 5 s. `TrafficStats` counts what the customers saw over the last 60 s, per
 call: OK, fallback (202), refused (4xx) and failed (5xx, time-out, no connection), with the average
 time and the last failure. `TrafficController` serves it on `/api/traffic`, with `/api/traffic/start`
-and `/api/traffic/stop`; the dashboard's Customer traffic card shows it every 3 s. Traffic starts with
-the service unless `TRAFFIC_AUTOSTART=false`. It logs only when the traffic starts and stops.
+and `/api/traffic/stop`; the dashboard's Customer traffic card shows it every 3 s. Traffic starts only when
+**Start customers** is clicked (or with the service when `TRAFFIC_AUTOSTART=true`). It logs only when the traffic starts and stops.
 
 ## 4. Deployment view
 
@@ -244,7 +244,7 @@ bridge network `app-network`.
 | `order-service` | `order-service/Dockerfile` | 8082 | `pgbouncer`, `inventory-service` started | `INVENTORY_BASE_URL=http://inventory-service:8081`; `INVENTORY_RESILIENCE4J` (compose default `false`); mounts `/var/run/docker.sock` |
 | `payment-service` | `payment-service/Dockerfile` | 8083 | `pgbouncer`, `order-service` started | `ORDER_BASE_URL=http://order-service:8082` |
 | `shipping-service` | `shipping-service/Dockerfile` | 8084 | `pgbouncer`, `inventory-service` started | `INVENTORY_BASE_URL=http://inventory-service:8081`; `INVENTORY_RESILIENCE4J` (compose default `false`) |
-| `loadgenerator` | `loadgenerator/Dockerfile` | 8085 | `order-service`, `payment-service`, `shipping-service` started | No database. `ORDER_BASE_URL`, `PAYMENT_BASE_URL`, `SHIPPING_BASE_URL`, `INVENTORY_BASE_URL` (compose service names); `TRAFFIC_AUTOSTART` (compose default `true`) |
+| `loadgenerator` | `loadgenerator/Dockerfile` | 8085 | `order-service`, `payment-service`, `shipping-service` started | No database. `ORDER_BASE_URL`, `PAYMENT_BASE_URL`, `SHIPPING_BASE_URL`, `INVENTORY_BASE_URL` (compose service names); `TRAFFIC_AUTOSTART` (compose default `false`) |
 
 All five service images are built in two stages: Maven 3.9.6 on Eclipse Temurin 21 builds the jar, and
 an Eclipse Temurin 21 JRE runs it. `depends_on` only orders start-up. It does not wait for a
@@ -276,7 +276,7 @@ service to be ready, and nothing restarts a service that stops.
 | `INVENTORY_RESILIENCE4J` | order-service, shipping-service | `false` (property `inventory.resilience4j`; compose: `${INVENTORY_RESILIENCE4J:-false}`) | How the service calls `inventory-service` at start-up: `false` plain HTTP with no read timeout, `true` Resilience4j (§7.4). Logged at start-up (`Calls to inventory-service: ...`). Switched while the service runs from the dashboard checkboxes, `PUT /api/checkout/settings` or `PUT /api/shipments/settings`, until it restarts. |
 | `ORDER_BASE_URL` | payment-service, loadgenerator | `http://localhost:8082` (compose: `http://order-service:8082`) | Base URL of `order-service` |
 | `PAYMENT_BASE_URL`, `SHIPPING_BASE_URL` | loadgenerator | `http://localhost:8083`, `http://localhost:8084` (compose: service names) | Base URLs of `payment-service` and `shipping-service` |
-| `TRAFFIC_AUTOSTART` | loadgenerator | `true` (property `traffic.autostart`) | Start the simulated customers with the service. The dashboard's Customer traffic card starts and stops them. |
+| `TRAFFIC_AUTOSTART` | loadgenerator | `false` (property `traffic.autostart`) | Start the simulated customers with the service. When `false`, they wait for Start customers on the dashboard's Customer traffic card. |
 | `TRAFFIC_SHOPPERS` | loadgenerator | `8` (property `traffic.shoppers`) | Shoppers checking out at the same time |
 
 Fixed settings, not exposed as variables: `inventory.timeout-ms=2000` (the Resilience4j read timeout)

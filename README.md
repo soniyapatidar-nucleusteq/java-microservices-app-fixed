@@ -35,7 +35,8 @@ inventory-service and order-service seed 10 sample records each when their table
   timeout and a circuit breaker; while inventory-service is unavailable, checkouts are accepted as
   PENDING (priced from the last known prices) and shipments are QUEUED, both finished once it is back.
 - **Customer traffic** (loadgenerator): simulated business customers check out, pay and get their orders
-  shipped all the time, and a supplier restocks; the dashboard shows what they saw in the last minute.
+  shipped, and a supplier restocks, from when you click **Start customers** on the dashboard until you
+  click **Stop customers**; the card shows what they saw in the last minute.
 
 See LOG_SCENARIOS.md for the log lines these produce. Scenario 9 there takes inventory-service down under
 customer traffic, with and without Resilience4j.

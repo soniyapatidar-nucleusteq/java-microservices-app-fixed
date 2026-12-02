@@ -208,8 +208,8 @@ inventory-service, so a reload fails until it is back.
 | C | on | **Pause** | accepted as `PENDING` | works | `QUEUED` |
 
 **Before every case** (everything works)
-1. Docker Desktop: inventory-service is running. Dashboard: the Customer traffic card shows no failures
-   (if its button says **Start customers**, click it).
+1. Docker Desktop: inventory-service is running. Dashboard: on the Customer traffic card click **Start customers**
+   (the customers stay stopped until you do) and wait until it shows calls with no failures.
 2. Order Service and Shipping Service cards: set the **Resilience4j on calls to inventory-service**
    checkboxes for the case. Unticked, the badge reads `off: no timeout`; ticked, `circuit breaker CLOSED`.
 3. Inventory Service: **Check stock**. Green banner: `inventory-service: 11 items in stock, ...`.
