@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | **System** | Java Microservices App (shop) |
-| **Applies to** | `inventory-service` 0.0.1-SNAPSHOT, `order-service` 0.0.1-SNAPSHOT, `payment-service` 0.0.1-SNAPSHOT, `shipping-service` 0.0.1-SNAPSHOT, `loadgenerator` 0.0.1-SNAPSHOT, branch `main` |
+| **Applies to** | `inventory-service` 0.0.1-SNAPSHOT, `order-service` 0.0.1-SNAPSHOT, `payment-service` 0.0.1-SNAPSHOT, `shipping-service` 0.0.1-SNAPSHOT, `loadgenerator` 0.0.1-SNAPSHOT, `load-tester` 0.0.1-SNAPSHOT, branch `main` |
 | **Status** | Current |
-| **Last reviewed** | 2026-12-02 |
+| **Last reviewed** | 2026-12-17 |
 | **Related** | [Architecture overview](DESIGN.md) · [Incident runbook](RUNBOOK.md) · [README](../README.md) |
 
 ### Revision history
@@ -14,6 +14,7 @@
 |---|---|---|
 | 1.0 | 2026-12-01 | First version, written from the code on `main` |
 | 1.1 | 2026-12-02 | Added `payment-service` (PAY-01..04, §11), `shipping-service` (SHP-01..06, §12) and `loadgenerator` (LG-01..03, §13); payment-service's call to order-service (D10); order-service's and shipping-service's two ways of calling inventory-service, plain or Resilience4j (ORD-12/13, SHP-05/06, §8); checkouts accepted as `PENDING` and shipments `QUEUED` while inventory-service is unavailable; the dashboard's Payment Service, Shipping Service and Customer traffic cards |
+| 1.2 | 2026-12-17 | Added `load-tester` (LT-01..04, §14): a separate load test page that calls the shop services' APIs |
 
 ---
 
@@ -82,6 +83,10 @@ origin (CORS `*`).
 | LG-01 | loadgenerator | GET | `/api/traffic` | Running or not, and what the simulated customers saw in the last 60 s | Dashboard (Customer traffic card, every 3 s) |
 | LG-02 | loadgenerator | POST | `/api/traffic/start` | Start the simulated customers | Dashboard (Customer traffic card, Start customers) |
 | LG-03 | loadgenerator | POST | `/api/traffic/stop` | Stop the simulated customers | Dashboard (Customer traffic card, Stop customers) |
+| LT-01 | load-tester | GET | `/api/load-test/config` | Limits, services and ready-made endpoints | Load test page (on load) |
+| LT-02 | load-tester | GET | `/api/load-test` | The running or last test: state, totals, per endpoint, chart, latest errors | Load test page (every 1 s) |
+| LT-03 | load-tester | POST | `/api/load-test/start` | Start a load test | Load test page (Start load test) |
+| LT-04 | load-tester | POST | `/api/load-test/stop` | Stop the running test | Load test page (Stop) |
 
 order-service and shipping-service also expose `/actuator/circuitbreakers` (Resilience4j's breaker
 state); nothing in this repository reads it. No service calls shipping-service or loadgenerator, and
@@ -1224,3 +1229,65 @@ Consumers: Dashboard (Start customers).
 
 `POST /api/traffic/stop` → `200`, as LG-01. Calls in progress are abandoned. Consumers: Dashboard
 (Stop customers).
+
+## 14. load-tester API
+
+load-tester (port 8089) serves the load test page at `/` and the API below. It has no database; a test
+and its results are held in memory until the next test or a restart. While a test runs it calls the
+endpoints the test names on inventory-service, order-service, payment-service and shipping-service
+(any of INV-01..INV-12, ORD-01..ORD-13, PAY-01..PAY-04, SHP-01..SHP-06 that a test lists; by default
+INV-01, ORD-01, ORD-06, PAY-01, SHP-01). Nothing calls load-tester but its own page.
+
+### LT-01 Configuration
+
+`GET /api/load-test/config` → `200`
+`{ "services": { "inventory-service": "http://inventory-service:8081", ... }, "maxThreads": 200,
+"maxDurationMinutes": 60, "maxRequestsPerSecond": 2000, "maxTimeoutMs": 30000, "presets": [ Preset, ... ] }`.
+A Preset is `{ service, method, path, body, writes, ticked, note }`.
+
+### LT-02 Status
+
+`GET /api/load-test` → `200`
+
+| Field | Type | Notes |
+|---|---|---|
+| `state` | string | `IDLE` (no test since start-up), `RUNNING`, `FINISHED` (its time was up), `STOPPED` |
+| `endedBecause` | string, nullable | e.g. `its time was up`, `it was stopped from the page` |
+| `plan` | Plan, nullable | The test's settings, limits applied (see LT-03) |
+| `startedAt`, `endsAt`, `finishedAt` | epoch ms, nullable | |
+| `elapsedSeconds`, `remainingSeconds` | integer | |
+| `activeThreads` | integer | Threads started and still sending |
+| `requestsPerSecond` | number | Over the last 5 whole seconds; 0 when not running |
+| `total` | Summary | Every endpoint together |
+| `endpoints` | Summary[] | One per endpoint, labelled `service: METHOD path` |
+| `chart` | Point[] | `{ second, requests, errors, avgMillis }` from the start, at most 300 points (several seconds averaged per point in a long test) |
+| `recentErrors` | array | Last 20: `{ at, endpoint, message }`, e.g. `HTTP 503: ...`, `no answer within 10000 ms`, `could not connect: connection refused` |
+| `tester` | object | The load tester's own `heapUsedMb`, `heapMaxMb`, `cpuPercent`, `liveThreads` |
+
+Summary: `endpoint`, `requests`, `ok` (2xx/3xx), `clientErrors` (4xx), `serverErrors` (5xx), `timeouts`,
+`connectionErrors`, `avgMillis`, `p50Millis`, `p95Millis`, `p99Millis` (upper bound of the latency
+bucket), `maxMillis`.
+
+### LT-03 Start a test
+
+`POST /api/load-test/start`
+
+```json
+{ "threads": 50, "durationMinutes": 5, "rampUpSeconds": 30, "thinkTimeMs": 0, "requestsPerSecond": 0,
+  "timeoutMs": 10000,
+  "endpoints": [ { "service": "inventory-service", "method": "GET", "path": "/api/items", "weight": 2 },
+                 { "service": "order-service", "method": "POST", "path": "/api/checkout", "weight": 1,
+                   "body": "{\"customer\":\"{{customer}}\",\"lines\":[{\"itemId\":{{rand:1-10}},\"quantity\":1}]}" } ] }
+```
+
+→ `200`, as LT-02. `requestsPerSecond` 0 takes the server ceiling; `timeoutMs` 0 takes 10000; `weight` 0
+takes 1. `400` `{ "message": ... }` when a value is outside its limit (threads 1..`maxThreads`, duration
+over 0 and up to `maxDurationMinutes`, ramp-up shorter than the test, think time 0..60000, timeout
+100..`maxTimeoutMs`, 1..20 endpoints, a known service, `GET`/`POST`/`PUT`/`DELETE`, a path starting
+with `/` that stays on the service, body up to 10000 characters, weight 1..100). `409` when a test is
+already running.
+
+### LT-04 Stop
+
+`POST /api/load-test/stop` → `200`, as LT-02 with `state` `STOPPED`. Requests in flight are abandoned
+and not counted. Does nothing when no test is running.

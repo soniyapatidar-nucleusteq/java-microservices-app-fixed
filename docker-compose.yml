@@ -1,3 +1,16 @@
+# Keeps the shop's Java services inside fixed CPU and memory so that load (from load-tester or
+# anything else) cannot starve the other containers on this Docker host (the observability stack).
+# The heap is capped at a share of the memory limit, so under load the JVM slows down and garbage-collects
+# rather than outgrowing the container and being killed. If one does exit, Docker starts it again;
+# a container stopped on purpose (Docker Desktop Stop, `docker compose stop`) stays stopped.
+x-shop-jvm: &shop-jvm
+  restart: unless-stopped
+  deploy:
+    resources:
+      limits:
+        cpus: "${SHOP_SERVICE_CPUS:-0.75}"
+        memory: ${SHOP_SERVICE_MEMORY:-512m}
+
 services:
   # The shop's one database, shared by every service (each keeps its own tables), reached only
   # through pgbouncer.
@@ -27,12 +40,14 @@ services:
       - app-network
 
   inventory-service:
+    <<: *shop-jvm
     build:
       context: ./inventory-service
     ports:
       - "8081:8081"
     environment:
       - SERVER_PORT=8081
+      - JAVA_TOOL_OPTIONS=${SHOP_JAVA_OPTS:--XX:MaxRAMPercentage=60}
     depends_on:
       pgbouncer:
         condition: service_started
@@ -40,12 +55,14 @@ services:
       - app-network
 
   order-service:
+    <<: *shop-jvm
     build:
       context: ./order-service
     ports:
       - "8082:8082"
     environment:
       - SERVER_PORT=8082
+      - JAVA_TOOL_OPTIONS=${SHOP_JAVA_OPTS:--XX:MaxRAMPercentage=60}
       # Checkout reserves and releases stock through inventory-service's API.
       - INVENTORY_BASE_URL=http://inventory-service:8081
       # Calls to inventory-service: false = plain HTTP, no read timeout; true = Resilience4j (2 s timeout,
@@ -64,12 +81,14 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
 
   payment-service:
+    <<: *shop-jvm
     build:
       context: ./payment-service
     ports:
       - "8083:8083"
     environment:
       - SERVER_PORT=8083
+      - JAVA_TOOL_OPTIONS=${SHOP_JAVA_OPTS:--XX:MaxRAMPercentage=60}
       # Every payment asks order-service what the checkout costs.
       - ORDER_BASE_URL=http://order-service:8082
     depends_on:
@@ -81,12 +100,14 @@ services:
       - app-network
 
   shipping-service:
+    <<: *shop-jvm
     build:
       context: ./shipping-service
     ports:
       - "8084:8084"
     environment:
       - SERVER_PORT=8084
+      - JAVA_TOOL_OPTIONS=${SHOP_JAVA_OPTS:--XX:MaxRAMPercentage=60}
       # Every shipment looks its items up in inventory-service, for the warehouse bins.
       - INVENTORY_BASE_URL=http://inventory-service:8081
       # Calls to inventory-service: false = plain HTTP, no read timeout; true = Resilience4j (2 s timeout,
@@ -103,12 +124,14 @@ services:
   # Simulated customers: check out, pay and get shipped all the time, and a supplier restocks.
   # Start / stop and what they see: the dashboard's Customer traffic card.
   loadgenerator:
+    <<: *shop-jvm
     build:
       context: ./loadgenerator
     ports:
       - "8085:8085"
     environment:
       - SERVER_PORT=8085
+      - JAVA_TOOL_OPTIONS=${SHOP_JAVA_OPTS:--XX:MaxRAMPercentage=60}
       - ORDER_BASE_URL=http://order-service:8082
       - PAYMENT_BASE_URL=http://payment-service:8083
       - SHIPPING_BASE_URL=http://shipping-service:8084
@@ -121,6 +144,34 @@ services:
         condition: service_started
       shipping-service:
         condition: service_started
+    networks:
+      - app-network
+
+  # Load tests from a web page (http://localhost:8089): threads, minutes, endpoints, rate.
+  # It can only call the four shop services below. Its own CPU and memory are capped, and so are
+  # its threads, test length and request rate, so a test cannot take the Docker host down.
+  load-tester:
+    build:
+      context: ./load-tester
+    ports:
+      - "8089:8089"
+    environment:
+      - SERVER_PORT=8089
+      - JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=60
+      - INVENTORY_BASE_URL=http://inventory-service:8081
+      - ORDER_BASE_URL=http://order-service:8082
+      - PAYMENT_BASE_URL=http://payment-service:8083
+      - SHIPPING_BASE_URL=http://shipping-service:8084
+      - LOADTEST_MAX_THREADS=${LOADTEST_MAX_THREADS:-200}
+      - LOADTEST_MAX_DURATION_MINUTES=${LOADTEST_MAX_DURATION_MINUTES:-60}
+      - LOADTEST_MAX_RPS=${LOADTEST_MAX_RPS:-2000}
+      - LOADTEST_MAX_TIMEOUT_MS=${LOADTEST_MAX_TIMEOUT_MS:-30000}
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "${LOADTEST_CPUS:-0.5}"
+          memory: ${LOADTEST_MEMORY:-384m}
     networks:
       - app-network
 

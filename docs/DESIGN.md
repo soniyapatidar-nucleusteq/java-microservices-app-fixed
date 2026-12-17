@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | **System** | Java Microservices App (shop): inventory, checkout and orders |
-| **Applies to** | `inventory-service` 0.0.1-SNAPSHOT, `order-service` 0.0.1-SNAPSHOT, `payment-service` 0.0.1-SNAPSHOT, `shipping-service` 0.0.1-SNAPSHOT, `loadgenerator` 0.0.1-SNAPSHOT, branch `main` |
+| **Applies to** | `inventory-service` 0.0.1-SNAPSHOT, `order-service` 0.0.1-SNAPSHOT, `payment-service` 0.0.1-SNAPSHOT, `shipping-service` 0.0.1-SNAPSHOT, `loadgenerator` 0.0.1-SNAPSHOT, `load-tester` 0.0.1-SNAPSHOT, branch `main` |
 | **Status** | Current |
-| **Last reviewed** | 2026-12-01 |
+| **Last reviewed** | 2026-12-17 |
 | **Related** | [API contracts and service dependencies](API_CONTRACTS.md) · [Incident runbook](RUNBOOK.md) · [README](../README.md) · [Log scenarios](../LOG_SCENARIOS.md) |
 
 ### Revision history
@@ -14,6 +14,7 @@
 |---|---|---|
 | 1.0 | 2026-12-01 | First version, written from the code on `main` |
 | 1.1 | 2026-12-01 | Added `payment-service`, `shipping-service` and `loadgenerator`; Resilience4j option, PENDING / QUEUED fallback and stuck-thread detection in `order-service` and `shipping-service` |
+| 1.2 | 2026-12-17 | Added `load-tester` (§3.8); CPU and memory limits, heap cap and `restart: unless-stopped` for the Java services (§4) |
 
 ---
 
@@ -231,6 +232,36 @@ time and the last failure. `TrafficController` serves it on `/api/traffic`, with
 and `/api/traffic/stop`; the dashboard's Customer traffic card shows it every 3 s. Traffic starts only when
 **Start customers** is clicked (or with the service when `TRAFFIC_AUTOSTART=true`). It logs only when the traffic starts and stops.
 
+### 3.8 load-tester
+
+A web page for load tests, at http://localhost:8089, served by a Spring Boot web application with no
+database, built from `load-tester/`. Package `com.example.loadtester`.
+
+| Setting on the page | Meaning |
+|---|---|
+| Threads | Requests in flight at once. Each thread sends a request, waits for the answer or the timeout, pauses for the think time and sends the next |
+| Duration (minutes) | How long the test runs, ramp-up included |
+| Ramp-up (seconds) | The threads start one after another over this time |
+| Think time (ms) | Pause of each thread after every answer |
+| Max requests / second | Ceiling over all threads together; 0 = the server's ceiling (`LOADTEST_MAX_RPS`) |
+| Request timeout (ms) | A request with no answer by then counts as a timeout |
+| Endpoints | Ticked ready-made requests and custom ones (service, method, path, JSON body, weight). Each request picks one at random by weight. `{{rand:A-B}}` and `{{customer}}` in a path or body become a random number and customer name |
+
+The ready-made endpoints are reads (`GET /api/items`, `/api/items/{id}`, `/api/orders`, `/api/checkout`,
+`/api/checkout/summary`, `/api/payments`, `/api/shipments`) and one write, `POST /api/checkout`, which
+places real orders and uses up stock (then answers 409 until restocked).
+
+`LoadTestRunner` runs one test at a time on a fixed pool of the plan's threads, with a shared rate
+limiter; `LoadTestStats` keeps fixed-size counters (outcomes, latency histogram, one slot per second for
+the charts), so the tester's memory does not grow with the length of a test. A request counts as OK
+(2xx/3xx), 4xx, 5xx, timeout or connection error; only 5xx bodies are read, for their `message`.
+The page polls `GET /api/load-test` every second.
+
+Limits no test can pass: `LOADTEST_MAX_THREADS`, `LOADTEST_MAX_DURATION_MINUTES`, `LOADTEST_MAX_RPS`,
+`LOADTEST_MAX_TIMEOUT_MS` (§4.2). A test names a service from its configured list and a path on it,
+so it can reach only the four shop services. It logs when a test starts (with its settings), once a
+minute while it runs (`WARN` when there were errors), and when it ends.
+
 ## 4. Deployment view
 
 The system is deployed with `docker compose` (`docker-compose.yml`). All containers are on the
@@ -244,11 +275,20 @@ bridge network `app-network`.
 | `order-service` | `order-service/Dockerfile` | 8082 | `pgbouncer`, `inventory-service` started | `INVENTORY_BASE_URL=http://inventory-service:8081`; `INVENTORY_RESILIENCE4J` (compose default `false`); mounts `/var/run/docker.sock` |
 | `payment-service` | `payment-service/Dockerfile` | 8083 | `pgbouncer`, `order-service` started | `ORDER_BASE_URL=http://order-service:8082` |
 | `shipping-service` | `shipping-service/Dockerfile` | 8084 | `pgbouncer`, `inventory-service` started | `INVENTORY_BASE_URL=http://inventory-service:8081`; `INVENTORY_RESILIENCE4J` (compose default `false`) |
+| `load-tester` | `load-tester/Dockerfile` | 8089 | none | No database. `INVENTORY_BASE_URL`, `ORDER_BASE_URL`, `PAYMENT_BASE_URL`, `SHIPPING_BASE_URL` (compose service names); `LOADTEST_*` limits; 0.5 CPU, 384 MB (`LOADTEST_CPUS`, `LOADTEST_MEMORY`) |
 | `loadgenerator` | `loadgenerator/Dockerfile` | 8085 | `order-service`, `payment-service`, `shipping-service` started | No database. `ORDER_BASE_URL`, `PAYMENT_BASE_URL`, `SHIPPING_BASE_URL`, `INVENTORY_BASE_URL` (compose service names); `TRAFFIC_AUTOSTART` (compose default `false`) |
 
-All five service images are built in two stages: Maven 3.9.6 on Eclipse Temurin 21 builds the jar, and
+All six service images are built in two stages: Maven 3.9.6 on Eclipse Temurin 21 builds the jar, and
 an Eclipse Temurin 21 JRE runs it. `depends_on` only orders start-up. It does not wait for a
-service to be ready, and nothing restarts a service that stops.
+service to be ready.
+
+The Java services share one block of limits in `docker-compose.yml` (`x-shop-jvm`): at most
+`SHOP_SERVICE_CPUS` (0.75) CPU and `SHOP_SERVICE_MEMORY` (512m) each, the heap capped at 60% of that
+(`JAVA_TOOL_OPTIONS` from `SHOP_JAVA_OPTS`, so each JVM prints `Picked up JAVA_TOOL_OPTIONS` at start-up),
+and `restart: unless-stopped`: Docker starts a service again if it exits, but not one stopped on purpose
+(Docker Desktop Stop, `docker compose stop`). Under load a service's CPU and memory climb to its limits
+and it answers more slowly; the other containers on the host keep their share. `postgres` and
+`pgbouncer` have no limits and no restart policy.
 
 ### 4.1 Technology stack
 
@@ -278,6 +318,13 @@ service to be ready, and nothing restarts a service that stops.
 | `PAYMENT_BASE_URL`, `SHIPPING_BASE_URL` | loadgenerator | `http://localhost:8083`, `http://localhost:8084` (compose: service names) | Base URLs of `payment-service` and `shipping-service` |
 | `TRAFFIC_AUTOSTART` | loadgenerator | `false` (property `traffic.autostart`) | Start the simulated customers with the service. When `false`, they wait for Start customers on the dashboard's Customer traffic card. |
 | `TRAFFIC_SHOPPERS` | loadgenerator | `8` (property `traffic.shoppers`) | Shoppers checking out at the same time |
+| `LOADTEST_MAX_THREADS` | load-tester | `200` | Most threads a test may use |
+| `LOADTEST_MAX_DURATION_MINUTES` | load-tester | `60` | Longest test |
+| `LOADTEST_MAX_RPS` | load-tester | `2000` | Requests per second over all threads, whatever a test asks; `0` = no ceiling |
+| `LOADTEST_MAX_TIMEOUT_MS` | load-tester | `30000` | Longest request timeout a test may set |
+| `LOADTEST_CPUS`, `LOADTEST_MEMORY` | load-tester (compose only) | `0.5`, `384m` | The load-tester container's limits |
+| `SHOP_SERVICE_CPUS`, `SHOP_SERVICE_MEMORY` | inventory, order, payment, shipping, loadgenerator (compose only) | `0.75`, `512m` | Each container's CPU and memory limit |
+| `SHOP_JAVA_OPTS` | same (compose only) | `-XX:MaxRAMPercentage=60` | JVM options, passed as `JAVA_TOOL_OPTIONS` |
 
 Fixed settings, not exposed as variables: `inventory.timeout-ms=2000` (the Resilience4j read timeout)
 and the circuit breaker settings (§7.4), in `order-service` and `shipping-service`
@@ -568,6 +615,7 @@ error response.
 - CORS allows every origin on every controller.
 - Database credentials are plain-text defaults in `application.properties` and `pgbouncer/userlist.txt`.
 - `order-service` mounts the Docker socket, which gives the container full control of the Docker Engine.
+- Anyone who can open port 8089 can start a load test, within the `LOADTEST_*` limits.
 
 The system is meant for internal and test environments in this form.
 
