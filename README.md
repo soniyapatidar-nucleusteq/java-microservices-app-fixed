@@ -13,7 +13,6 @@ Data lasts until `docker compose down`.
 | payment-service   | 8083 | `/api/payments` | none (API only) |
 | shipping-service  | 8084 | `/api/shipments` | none (API only) |
 | loadgenerator     | 8085 | `/api/traffic`  | (Customer traffic card on the dashboard) |
-| load-tester       | 8089 | `/api/load-test` | http://<host>:8089/      |
 
 inventory-service and order-service seed 10 sample records each when their tables are empty.
 
@@ -39,11 +38,6 @@ inventory-service and order-service seed 10 sample records each when their table
   shipped, and a supplier restocks, from when you click **Start customers** on the dashboard until you
   click **Stop customers**; the card shows what they saw in the last minute.
 
-- **Load tests** (load-tester): a separate web page at http://localhost:8089 sends as much traffic as you
-  set: number of threads, duration in minutes, ramp-up, think time, a requests-per-second ceiling and a
-  request timeout, to the endpoints you tick (or custom requests you add). It shows requests per second,
-  errors and latency live, per endpoint. See *Load tests* below.
-
 See LOG_SCENARIOS.md for the log lines these produce. Scenario 9 there takes inventory-service down under
 customer traffic, with and without Resilience4j.
 
@@ -52,24 +46,16 @@ customer traffic, with and without Resilience4j.
 docker compose up --build
 ```
 
-## Load tests
-Open http://localhost:8089, set the threads and minutes, tick the endpoints and click **Start load test**.
-The shop services' CPU and memory rise with the load; **Stop** ends a test early.
-
-Everything runs on the same Docker host as the observability stack, so nothing can take the host down:
-- The load tester can only call the four shop services (it picks a service and a path, never a host), and
-  it is capped at 0.5 CPU and 384 MB.
-- A test cannot go past the limits set in the environment: `LOADTEST_MAX_THREADS` (200),
-  `LOADTEST_MAX_DURATION_MINUTES` (60), `LOADTEST_MAX_RPS` (2000 requests/s over all threads),
-  `LOADTEST_MAX_TIMEOUT_MS` (30000). The page shows them next to each field.
-- The shop's Java services (inventory, order, payment, shipping, loadgenerator) each get at most
+## Resource limits
+The shop shares its Docker host with other stacks, so heavy load must not take their CPU or memory:
+- The Java services (inventory, order, payment, shipping, loadgenerator) each get at most
   `SHOP_SERVICE_CPUS` (0.75) CPU and `SHOP_SERVICE_MEMORY` (512m), with the heap capped at 60% of that
   (`SHOP_JAVA_OPTS`, default `-XX:MaxRAMPercentage=60`). Under load they slow down and their CPU and
-  memory climb to those limits, rather than taking CPU or memory from other containers.
+  memory climb to those limits.
 - They restart on their own if they ever exit (`restart: unless-stopped`); a container you stop on purpose
   in Docker Desktop stays stopped.
 
-Change any of these in a `.env` file next to `docker-compose.yml`, e.g. `LOADTEST_MAX_THREADS=400`, then
+Change them in a `.env` file next to `docker-compose.yml`, e.g. `SHOP_SERVICE_MEMORY=768m`, then
 `docker compose up -d`.
 
 ## Run locally (JDK 17+ and Maven required)
@@ -85,7 +71,6 @@ cd order-service && mvn spring-boot:run
 cd payment-service && mvn spring-boot:run
 cd shipping-service && mvn spring-boot:run
 cd loadgenerator && mvn spring-boot:run
-cd load-tester && mvn spring-boot:run
 ```
 Then open http://localhost:8081/ (or http://<server-ip>:8081/ from another machine;
 ports 8081 and 8082 must both be reachable).
@@ -98,6 +83,5 @@ curl -X POST http://localhost:8081/api/items -H "Content-Type: application/json"
 curl http://localhost:8083/api/payments
 curl http://localhost:8084/api/shipments
 curl http://localhost:8085/api/traffic
-curl http://localhost:8089/api/load-test
 ```
 If an action fails in the UI, a red banner at the top now shows the exact URL and error.
