@@ -139,6 +139,28 @@
             </div>
             <p id="reconcileStatus" class="text-sm text-gray-700">No reconciliation has run yet.</p>
         </div>
+
+        <div class="bg-white p-6 rounded-lg shadow">
+            <h2 class="text-xl font-semibold mb-1 text-orange-700">Prediction scenarios</h2>
+            <p class="text-sm text-gray-500 mb-4">Makes inventory-service's stock and item calls (the ones checkout and shipping make) slow and then
+                failing, so a monitoring platform has a failure to warn about. <b>Slow build-up</b>: calls get slow and log warnings first, then
+                an increasing share fail. <b>Sudden failure</b>: a share of calls fails at once, with no warning before. The failures are simulated
+                on purpose and every error line says so. While it runs, <b>Check stock</b> and the item list can fail too. <b>Reset</b> (or restarting
+                inventory-service) puts everything back.</p>
+            <div class="flex flex-wrap items-end gap-3 mb-3">
+                <label class="text-sm text-gray-700">Build-up time (minutes)<br>
+                    <input id="predMinutes" type="number" min="1" max="240" value="30" class="border p-2 rounded w-32"></label>
+                <label class="text-sm text-gray-700">Peak failing calls (%)<br>
+                    <input id="predPeak" type="number" min="1" max="100" value="30" class="border p-2 rounded w-32"></label>
+            </div>
+            <div class="flex flex-wrap gap-2 mb-3">
+                <button onclick="startPrediction('ramp')" class="bg-orange-600 text-white px-4 py-2 rounded hover:bg-orange-700">Start slow build-up</button>
+                <button onclick="startPrediction('sudden')" class="bg-rose-600 text-white px-4 py-2 rounded hover:bg-rose-700">Sudden failure</button>
+                <button onclick="holdPrediction()" class="bg-gray-200 text-gray-800 px-4 py-2 rounded hover:bg-gray-300">Hold level</button>
+                <button onclick="resetPrediction()" class="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700">Reset to normal</button>
+            </div>
+            <p id="predictionStatus" class="text-sm text-gray-700">Normal: no scenario running.</p>
+        </div>
     </div>
 
     <script>
@@ -541,6 +563,40 @@
             catch (e) { console.error(e); showStatus(e.message); }
         }
 
+        const PREDICTION_API = '/api/prediction';
+
+        function renderPrediction(p) {
+            const el = document.getElementById('predictionStatus');
+            if (!p || p.mode === 'IDLE') { el.textContent = 'Normal: no scenario running.'; return; }
+            const since = p.startedAt ? ` since ${new Date(p.startedAt).toLocaleTimeString()}` : '';
+            const progress = p.progressPct != null ? `, ${p.progressPct}% of the ${p.rampMinutes}-minute build-up` : '';
+            el.textContent = `${p.mode}${since}${progress}: ${p.errorPct}% of calls failing, ${p.warningPct}% slow. ` +
+                `So far ${p.injectedErrors} failed and ${p.injectedWarnings} slow calls.`;
+        }
+
+        async function loadPrediction() {
+            try { renderPrediction(await api(PREDICTION_API, { timeoutMs: POLL_TIMEOUT })); } catch (e) { console.error(e); }
+        }
+
+        async function startPrediction(kind) {
+            const minutes = Number(document.getElementById('predMinutes').value) || 30;
+            const peak = Number(document.getElementById('predPeak').value) || 30;
+            try {
+                renderPrediction(await api(`${PREDICTION_API}/start?kind=${kind}&minutes=${minutes}&peak=${peak}`, { method: 'POST', timeoutMs: ACTION_TIMEOUT }));
+                showStatus(kind === 'sudden' ? 'Sudden failure started' : 'Slow build-up started', false);
+            } catch (e) { console.error(e); showStatus(e.message); }
+        }
+
+        async function holdPrediction() {
+            try { renderPrediction(await api(`${PREDICTION_API}/hold`, { method: 'POST', timeoutMs: ACTION_TIMEOUT })); showStatus('Held at the current level', false); }
+            catch (e) { console.error(e); showStatus(e.message); }
+        }
+
+        async function resetPrediction() {
+            try { renderPrediction(await api(`${PREDICTION_API}/reset`, { method: 'POST', timeoutMs: ACTION_TIMEOUT })); showStatus('Back to normal', false); }
+            catch (e) { console.error(e); showStatus(e.message); }
+        }
+
         async function uploadFeed() {
             const supplier = document.getElementById('supplier').value.trim();
             const feed = document.getElementById('feed').value;
@@ -617,7 +673,9 @@
         loadResilience('ship');
         loadTraffic();
         loadReconciliation();
+        loadPrediction();
         setInterval(loadReconciliation, 2000);
+        setInterval(loadPrediction, 3000);
         setInterval(loadTraffic, 3000);
         // Keep your orders (a PENDING one confirms later, a QUEUED shipment is booked later) and the circuit breakers current.
         setInterval(() => {
