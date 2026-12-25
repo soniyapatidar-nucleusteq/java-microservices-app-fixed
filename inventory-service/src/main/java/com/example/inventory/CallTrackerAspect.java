@@ -18,6 +18,7 @@ public class CallTrackerAspect {
         + " || @within(org.springframework.stereotype.Service)"
         + " || @within(org.springframework.stereotype.Component))"
         + " && !within(com.example.inventory.CallTrackerAspect)"
+        + " && !within(com.example.inventory.UnifiedMetricsEndpoint)"
         + " && !execution(* *.status(..))")
     public void afterFunction() {
         CallTracker.record();

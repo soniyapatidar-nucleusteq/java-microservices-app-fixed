@@ -147,7 +147,7 @@ Packages `com.example.order` and `com.example.order.checkout`.
 | `WorkflowTrace` | Component | The `order-trace` stream: one line per order or checkout step |
 | `PackingSlipPrinter` | Component | Prints the packing slip on the console for the dock. Looks up each item's bin in `inventory-service` at print time. A slip that cannot be completed is held, not half printed. |
 | `CustomerSummary` | Service | Per-customer totals: checkouts, confirmed checkouts, units, amount spent, average basket |
-| `UnifiedMetricsEndpoint` | Actuator endpoint | `/actuator/unified-metrics`: JVM figures from Micrometer plus container figures from the Docker Engine |
+| `UnifiedMetricsEndpoint` | Actuator endpoint | `/actuator/unified-metrics`: JVM figures from Micrometer plus container figures from the Docker Engine. The same class is in every shop service (each copy in its own package). |
 | `OrderRepository`, `CheckoutRepository` | Spring Data JPA | Tables `product_order` and `checkouts` |
 | `TelemetryAspect` | AOP aspect | Reports a span for every public call on controllers, services and components, except `WorkflowTrace` and the metrics endpoint |
 
@@ -264,7 +264,7 @@ and it answers more slowly; the other containers on the host keep their share. `
 | Concern | Choice |
 |---|---|
 | Language / runtime | Java 17 language level, run on Temurin 21 |
-| Framework | Spring Boot 3.2.4 (web, data-jpa; aop in `inventory-service`, `order-service` and `shipping-service`; actuator in `order-service`, `payment-service` and `shipping-service`). `loadgenerator`: web only. |
+| Framework | Spring Boot 3.2.4 (web, data-jpa; aop in `inventory-service`, `order-service` and `shipping-service`; actuator in `inventory-service`, `order-service`, `payment-service` and `shipping-service`). `loadgenerator`: web only. |
 | Persistence | Hibernate via Spring Data JPA; schema maintained by `spring.jpa.hibernate.ddl-auto=update` at start-up (no migration tool) |
 | Connection pooling | HikariCP in each shop service (`inventory-pool`, `order-pool`, `payment-pool`, `shipping-pool`, 10 connections each, 5 s acquire timeout), then PgBouncer |
 | Request threads | Tomcat. 16 in `order-service` and `shipping-service` (`server.tomcat.threads.max`), with `StuckThreadDetectionValve` (10 s); Tomcat's default elsewhere |
@@ -525,10 +525,17 @@ exporter reports each batch to the console. No collector endpoint is configured.
 |---|---|---|
 | order-service | `/actuator/health` | Spring Boot health (includes the database) |
 | order-service | `/actuator/unified-metrics` | JVM memory and threads, plus container CPU and memory from the Docker Engine |
+| order-service | `/actuator/metrics` | Micrometer meters, one by name (as for inventory-service) |
 | order-service | `/actuator/circuitbreakers` | State of the circuit breaker `inventory` |
-| inventory-service | none | Actuator is not included |
+| inventory-service | `/actuator/health` | Spring Boot health (includes the database) |
+| inventory-service | `/actuator/unified-metrics` | JVM memory and threads, plus container CPU and memory from the Docker Engine |
+| inventory-service | `/actuator/metrics` | Micrometer meters, one by name: `/actuator/metrics/http.server.requests` (request counts and response times), `jvm.memory.used`, `jvm.threads.live` |
 | payment-service | `/actuator/health` | Spring Boot health (includes the database, not `order-service`) |
+| payment-service | `/actuator/unified-metrics` | As order-service |
+| payment-service | `/actuator/metrics` | Micrometer meters, one by name (as for inventory-service) |
 | shipping-service | `/actuator/health` | Spring Boot health (includes the database, not `inventory-service`) |
+| shipping-service | `/actuator/unified-metrics` | As order-service |
+| shipping-service | `/actuator/metrics` | Micrometer meters, one by name (as for inventory-service) |
 | shipping-service | `/actuator/circuitbreakers` | State of the circuit breaker `inventory` |
 | loadgenerator | none | Actuator is not included; `GET /api/traffic` shows what the simulated customers saw in the last 60 s |
 

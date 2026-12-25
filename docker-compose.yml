@@ -54,6 +54,9 @@ services:
         condition: service_started
     networks:
       - app-network
+    volumes:
+      # Lets /actuator/unified-metrics read this container's CPU and memory from the Docker engine.
+      - /var/run/docker.sock:/var/run/docker.sock
 
   order-service:
     <<: *shop-jvm
@@ -103,6 +106,9 @@ services:
         condition: service_started
     networks:
       - app-network
+    volumes:
+      # Lets /actuator/unified-metrics read this container's CPU and memory from the Docker engine.
+      - /var/run/docker.sock:/var/run/docker.sock
 
   shipping-service:
     <<: *shop-jvm
@@ -127,6 +133,9 @@ services:
         condition: service_started
     networks:
       - app-network
+    volumes:
+      # Lets /actuator/unified-metrics read this container's CPU and memory from the Docker engine.
+      - /var/run/docker.sock:/var/run/docker.sock
 
   # Simulated customers: check out, pay and get shipped all the time, and a supplier restocks.
   # Start / stop and what they see: the dashboard's Customer traffic card.

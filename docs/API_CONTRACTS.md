@@ -83,7 +83,9 @@ origin (CORS `*`).
 | LG-02 | loadgenerator | POST | `/api/traffic/start` | Start the simulated customers | Dashboard (Customer traffic card, Start customers) |
 | LG-03 | loadgenerator | POST | `/api/traffic/stop` | Stop the simulated customers | Dashboard (Customer traffic card, Stop customers) |
 
-order-service and shipping-service also expose `/actuator/circuitbreakers` (Resilience4j's breaker
+Every shop service also exposes `/actuator/unified-metrics` (as ORD-11) and `/actuator/metrics` (Micrometer's
+meters, one by name, for example `/actuator/metrics/http.server.requests` for request counts and response times).
+Nothing in this repository reads them. order-service and shipping-service also expose `/actuator/circuitbreakers` (Resilience4j's breaker
 state); nothing in this repository reads it. No service calls shipping-service or loadgenerator, and
 only the dashboard and loadgenerator call payment-service. The dashboard keeps track of the checkouts
 placed from the page and sends their basket (`basket`, from ORD-05 / ORD-07) to SHP-03.
